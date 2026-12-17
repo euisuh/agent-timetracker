@@ -7,3 +7,8 @@ design-handoff/sheets/
 node_modules/
 etc/
 .claude/
+
+# Coding-agent notes (keep out of the repo)
+AGENTS.md
+CLAUDE.md
+HANDOFF*.md
