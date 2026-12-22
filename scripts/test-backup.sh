@@ -3,7 +3,8 @@ set -eu
 
 TEST_ROOT=$(mktemp -d)
 export TEST_ROOT
-BACKUP_SCHEMA="$PWD/migrations/0001_initial_schema.sql"
+BACKUP_SCHEMA="$TEST_ROOT/schema.sql"
+cat migrations/*.sql > "$BACKUP_SCHEMA"
 export BACKUP_SCHEMA
 trap 'rm -rf "$TEST_ROOT"' EXIT
 FAKE_WRANGLER="$TEST_ROOT/wrangler"
@@ -14,6 +15,11 @@ mkdir -p "$TEST_HOME"
 cat > "$FAKE_WRANGLER" <<'EOF'
 #!/bin/sh
 set -eu
+if [ "$2" = execute ]; then
+  if [ "${COUNT_ERROR:-0}" = 1 ]; then exit 1; fi
+  printf '[{"success":true,"results":[{"activities":8,"customers":1,"projects":4,"recommended_tasks":0,"timesheet_tokens":0,"timesheets":%s,"users":0,"timesheet_id_sequence":1,"last_id":0}]}]\n' "${SOURCE_TIMESHEETS:-0}"
+  exit 0
+fi
 OUT=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -28,6 +34,8 @@ if [ "${EMPTY_EXPORT:-0}" = 1 ]; then
 elif [ "${FAIL_EXPORT:-0}" = 1 ]; then
   printf 'partial export\n' > "$OUT"
   exit 1
+elif [ "${OLD_SCHEMA:-0}" = 1 ]; then
+  cp migrations/0001_initial_schema.sql "$OUT"
 elif [ "${NO_TABLE:-0}" = 1 ]; then
   printf 'CREATE TABLE other (id TEXT);\n' > "$OUT"
 else
@@ -63,6 +71,7 @@ fi
 RUNNER_TEST="$TEST_ROOT/runner"
 mkdir -p "$RUNNER_TEST/node_modules/.bin"
 cp scripts/backup-d1.sh scripts/verify-d1-backup.py "$RUNNER_TEST/"
+cp -R migrations "$RUNNER_TEST/"
 cp "$FAKE_WRANGLER" "$RUNNER_TEST/node_modules/.bin/wrangler"
 RUNNER_DEST="$TEST_ROOT/runner-backups"
 PATH="$TEST_ROOT:$PATH" sh "$RUNNER_TEST/backup-d1.sh" "$RUNNER_DEST" >/dev/null 2>&1
@@ -130,7 +139,7 @@ printf 'unrelated' > "$COLLISION_DEST/unrelated.txt"
 OLD="$COLLISION_DEST/timetracker-old.sql"
 printf 'CREATE TABLE timesheets (id TEXT);\n' > "$OLD"
 touch -t 202001010000 "$OLD"
-for MODE in FAIL_EXPORT TRUNCATED_EXPORT BAD_REFERENCE; do
+for MODE in FAIL_EXPORT TRUNCATED_EXPORT BAD_REFERENCE OLD_SCHEMA SOURCE_TIMESHEETS COUNT_ERROR; do
   if env "$MODE=1" sh scripts/backup-d1.sh "$COLLISION_DEST" >/dev/null 2>&1; then exit 1; fi
   [ -f "$OLD" ]
 done

@@ -57,10 +57,13 @@ function setup() {
   return db;
 }
 
-const call = (DB, method, path = "/api/timesheets", body, username = "alice") => worker.fetch(new Request(`https://time-api.example.com${path}`, {
-  method, headers: { "X-AUTH-USER": username, "X-AUTH-TOKEN": "test-token", "content-type": "application/json" },
-  ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-}), { DB });
+function call(DB, method, path = "/api/timesheets", body, username = "alice") {
+  const options = {
+    method, headers: { "X-AUTH-USER": username, "X-AUTH-TOKEN": "test-token", "content-type": "application/json" },
+  };
+  if (body !== undefined) options.body = JSON.stringify(body);
+  return worker.fetch(new Request(`https://time-api.example.com${path}`, options), { DB });
+}
 const entries = async db => (await call(db, "GET")).json();
 const review = async db => ({ segments: (await entries(db)).map(({ id, project_id, repo, description, begin }) => ({ id, project_id, repo, description, begin })) });
 const apply = (db, purpose_review, purpose = "research", extra = {}) => call(db, "PATCH", "/api/timesheets/42", { purpose, purpose_review, ...extra });
@@ -180,15 +183,16 @@ test("actual resumes invalidate an older review and inherit a later accepted pur
   const db = setup();
   try {
     const oldReview = await review(db);
-    await call(db, "PATCH", "/api/timesheets/43", { end_reason: "paused" });
-    const resumed = await call(db, "POST", "/api/timesheets", { resume_of: 42 });
+    assert.equal((await call(db, "PATCH", "/api/timesheets/43", { end_reason: "paused", identity: "2:42:2026-01-02T00:00:00.000Z" })).status, 200);
+    const resumed = await call(db, "POST", "/api/timesheets", { resume_of: 42, identity: "2:42:2026-01-01T00:00:00.000Z" });
     assert.equal(resumed.status, 200);
     const segment = await resumed.json();
     assert.equal(segment.purpose, null);
     assert.equal((await apply(db, oldReview)).status, 409);
     assert.equal((await apply(db, await review(db))).status, 200);
-    await call(db, "PATCH", `/api/timesheets/${segment.id}`, { end_reason: "paused" });
-    const next = await call(db, "POST", "/api/timesheets", { resume_of: segment.id });
+    const identity = `${segment.user_id}:${segment.task_id}:${segment.begin}`;
+    assert.equal((await call(db, "PATCH", `/api/timesheets/${segment.id}`, { end_reason: "paused", identity })).status, 200);
+    const next = await call(db, "POST", "/api/timesheets", { resume_of: segment.id, identity });
     assert.equal(next.status, 200);
     assert.equal((await next.json()).purpose, "research");
   } finally { db.sqlite.close(); }

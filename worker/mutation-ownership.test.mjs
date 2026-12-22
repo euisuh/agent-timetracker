@@ -50,7 +50,8 @@ function database(interleave) {
 
 const mutation = (db, method, body, interleave, search = "") => {
   const options = { method, headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" } };
-  if (method !== "DELETE") options.body = JSON.stringify(body);
+  if (method !== "DELETE") options.body = JSON.stringify(search ? body : { identity: "2:42:2026-01-01T00:00:00.000Z", ...body });
+  if (method === "DELETE" && !search) search = "?identity=2:42:2026-01-01T00:00:00.000Z";
   const request = new Request(`https://time-api.example.com/api/timesheets/42${search}`, options);
   if (interleave) {
     const stream = request.body;
@@ -102,7 +103,7 @@ test("PATCH and DELETE accept legacy raw begin timestamps without exposing them"
     const entry = await result.json();
     assert.equal(entry.description, "corrected");
     assert.ok(!("stored_begin" in entry));
-    assert.equal((await mutation(db, "DELETE")).status, 204);
+    assert.equal((await mutation(db, "DELETE", null, null, `?identity=2:42:${entry.begin}`)).status, 204);
     assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS total FROM timesheets").get().total, 0);
   } finally { db.sqlite.close(); }
 });
@@ -135,10 +136,10 @@ test("reopen distinguishes owners and legacy null task IDs", async () => {
     const begin = recent(db);
     db.sqlite.exec("INSERT INTO users (id, username, role, active, token_hash) VALUES (3, 'bob', 'user', 1, 'unused')");
     running(db.sqlite, 3, begin);
-    assert.equal((await mutation(db, "PATCH", { end: null })).status, 200);
+    assert.equal((await mutation(db, "PATCH", { end: null, identity: `2:42:${begin}` })).status, 200);
     db.sqlite.prepare("UPDATE timesheets SET end = ?, task_id = NULL WHERE id = 42").run(begin);
     db.sqlite.exec("UPDATE timesheets SET user_id = 2 WHERE id = 43");
-    assert.equal((await mutation(db, "PATCH", { end: null })).status, 409);
+    assert.equal((await mutation(db, "PATCH", { end: null, identity: `2:42:${begin}` })).status, 409);
     assert.equal(db.sqlite.prepare("SELECT end FROM timesheets WHERE id = 42").get().end, begin);
   } finally { db.sqlite.close(); }
 });
@@ -149,7 +150,7 @@ test("reopen rechecks competing running segments inside its atomic batch", async
   const batch = db.batch.bind(db);
   db.batch = async statements => { running(db.sqlite, 2, begin); return batch(statements); };
   try {
-    assert.equal((await mutation(db, "PATCH", { end: null, description: "wrong" })).status, 409);
+    assert.equal((await mutation(db, "PATCH", { end: null, description: "wrong", identity: `2:42:${begin}` })).status, 409);
     const entry = db.sqlite.prepare("SELECT end, description FROM timesheets WHERE id = 42").get();
     assert.equal(entry.end, begin);
     assert.equal(entry.description, "research task");
@@ -233,5 +234,35 @@ test("oversized streaming JSON returns 413 and cancels without reading the rest"
     assert.equal(result.status, 413);
     assert.equal(cancelled, true);
     assert.ok(pulls < 7);
+  } finally { db.sqlite.close(); }
+});
+
+test("lifecycle mutations require the client snapshot before writing", async () => {
+  const db = database(() => {});
+  try {
+    assert.equal((await mutation(db, "PATCH", { end_reason: "done", identity: null })).status, 428);
+    assert.equal((await mutation(db, "PATCH", { end_reason: "done", identity: "2:42:2026-01-02T00:00:00.000Z" })).status, 409);
+    assert.equal(db.sqlite.prepare("SELECT end_reason FROM timesheets WHERE id = 42").get().end_reason, "paused");
+  } finally { db.sqlite.close(); }
+});
+
+test("migration-only Assigned Task works and create never reissues a deleted ID", async () => {
+  const db = database(() => {});
+  const headers = { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" };
+  const create = () => worker.fetch(new Request("https://time-api.example.com/api/timesheets", {
+    method: "POST", headers, body: JSON.stringify({ project: 1, activity: "Assigned Task", description: "task" }),
+  }), { DB: db });
+  try {
+    const first = await create();
+    assert.equal(first.status, 200);
+    const entry = await first.json();
+    const deleted = await worker.fetch(new Request(
+      `https://time-api.example.com/api/timesheets/${entry.id}?identity=2:${entry.id}:${entry.begin}`,
+      { method: "DELETE", headers },
+    ), { DB: db });
+    assert.equal(deleted.status, 204);
+    const second = await create();
+    assert.equal(second.status, 200);
+    assert.ok((await second.json()).id > entry.id);
   } finally { db.sqlite.close(); }
 });

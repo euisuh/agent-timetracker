@@ -50,7 +50,7 @@ function database(interleave) {
 
 const resume = (DB, username = "alice") => worker.fetch(new Request("https://time-api.example.com/api/timesheets", {
   method: "POST", headers: { "X-AUTH-USER": username, "X-AUTH-TOKEN": "test-token", "content-type": "application/json" },
-  body: JSON.stringify({ resume_of: 42 }),
+  body: JSON.stringify({ resume_of: 42, identity: "2:42:2026-01-01T00:00:00.000Z" }),
 }), { DB });
 
 function attribution(db) {

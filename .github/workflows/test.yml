@@ -3,7 +3,7 @@ name: Test
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [main]
 
 jobs:
   test:
@@ -28,6 +28,7 @@ jobs:
         run: npm run lint:slop:changed -- --base "$PR_BASE_SHA"
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      - run: npm run test:backup
       - run: npm run test:worker
       - run: cd frontend && node --test
       - run: pip install pytest

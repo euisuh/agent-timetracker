@@ -28,17 +28,32 @@ export async function accessJwt(payload = {}, key = accessPrivateKey) {
   return `${encodedHeader}.${encodedPayload}.${Buffer.from(signature).toString("base64url")}`;
 }
 
+// Lifecycle fixtures send the same entry snapshot a UI would have read.
+const entries = new Map();
+
 export async function request(path, { body, headers: extraHeaders, method = "GET" } = {}) {
   const options = { method, headers: { ...extraHeaders } };
+  const entryId = body?.resume_of ?? /^\/api\/timesheets\/(\d+)$/.exec(path)?.[1];
+  const entry = entries.get(Number(entryId));
+  if (entry && method === "DELETE") {
+    path += `?identity=${encodeURIComponent(entryIdentity(entry))}`;
+  } else if (entry && body && !("identity" in body)) {
+    body = { ...body, identity: entryIdentity(entry) };
+  }
   if (body !== undefined) {
     options.headers["content-type"] = "application/json";
     options.body = JSON.stringify(body);
   }
   const res = await fetch(`${url}${path}`, options);
-  return { body: res.status === 204 ? null : res.headers.get("content-type")?.includes("application/json") ? await res.json() : await res.text(), status: res.status };
+  const result = res.status === 204 ? null : res.headers.get("content-type")?.includes("application/json") ? await res.json() : await res.text();
+  if (res.ok && path.startsWith("/api/timesheets") && result?.id && result.begin) entries.set(result.id, result);
+  return { body: result, status: res.status };
 }
 
+const entryIdentity = entry => `${entry.user_id}:${entry.task_id ?? entry.id}:${entry.begin}`;
+
 export async function reset() {
+  entries.clear();
   await runWrangler("d1", "migrations", "apply", "timetracker", "--local");
   await runWrangler("d1", "execute", "timetracker", "--local", "--command", `
     DELETE FROM timesheet_tokens; DELETE FROM timesheets; DELETE FROM recommended_tasks;

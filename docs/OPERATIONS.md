@@ -10,10 +10,12 @@ Migrations are additive. Apply them before deploying code because the Worker
 can read columns introduced by new migrations.
 
 Take a backup before applying a migration; `npm run deploy` applies pending
-migrations to production without prompting.
+migrations to production without prompting. The pre-migration export uses
+the schema already deployed in production.
 
 ```sh
-scripts/backup-d1.sh
+BACKUP="timetracker-before-migration-$(date +%Y%m%d-%H%M%S).sql"
+npm exec -- wrangler d1 export timetracker --remote --output "$BACKUP"
 npm ci
 npm run test:worker
 (cd frontend && node --test)
@@ -53,9 +55,13 @@ restore to roll back code-only incidents.
 ## Backup verification and restore drills
 
 The backup runner uses Python 3 and its standard SQLite module to restore each
-export in memory. It checks required tables, SQLite integrity, and foreign keys
-before publishing the SQL file or applying retention. Reinstall the launchd job
-with `scripts/install-backup-job.sh` to deploy the verifier alongside the runner.
+export in memory. It compares the restored schema with the shipped migrations,
+checks SQLite integrity and foreign keys, and matches the restored counts and
+timesheet ID high-water mark against independent source queries taken before and
+after the export. A mismatch leaves existing backups in place. Reinstall the
+launchd job with `scripts/install-backup-job.sh` to deploy the updated verifier and
+its locked Wrangler dependencies. Apply pending migrations before running the
+updated scheduled job. Keep the pre-migration export separately.
 
 Verify a particular export or check the newest backup at the intended destination.
 
@@ -67,8 +73,7 @@ python3 scripts/verify-d1-backup.py /Volumes/BACKUP_DISK/backups/timetracker --m
 The verifier prints the backup age and restored row counts on success. Schedule
 the second command in your monitoring system and alert on its nonzero exit.
 Use the intended disk path to catch stale external copies even when fallback
-backups still succeed. Use source row counts to confirm completeness if a
-syntactically valid partial export is suspected.
+backups still succeed. Counts show whether rows are missing and cannot validate the contents of each row.
 
 ### Local D1 restore drill
 

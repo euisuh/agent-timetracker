@@ -4,6 +4,7 @@ const PATCH_FIELDS = new Set(["project", "activity", "description", "repo", "pur
 const JSON_HEADERS = { "content-type": "application/json; charset=UTF-8", "cache-control": "no-store" };
 const MAX_TEXT = 1000;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const JWKS_MAX_AGE = 900_000;
 let cachedJwks;
 
 class HttpError extends Error {
@@ -128,12 +129,15 @@ function decodeJwtPart(value) {
 export async function refreshAccessJwks(source, fetcher, cached, now = Date.now(), refresh = false) {
   if (!refresh && cached?.source === source && cached.expires > now) return cached;
   try {
-    const value = await (await fetcher(source)).json();
+    const result = await fetcher(source);
+    if (result.ok === false) throw new Error("Access JWKS request failed");
+    const value = await result.json();
     if (!Array.isArray(value.keys)) throw new Error("Invalid Access JWKS");
-    return { source, value, fetched: now, expires: now + 300_000 };
+    return { source, value, fetched: now, lastSuccess: now, expires: now + 300_000 };
   } catch {
-    // Keep the last good keys through a failed refresh; only report "unavailable" when there are none.
-    if (cached?.source === source && cached.value) return { ...cached, fetched: now, expires: now + 30_000 };
+    if (cached?.source === source && cached.value && now < cached.lastSuccess + JWKS_MAX_AGE) {
+      return { ...cached, fetched: now, expires: Math.min(now + 30_000, cached.lastSuccess + JWKS_MAX_AGE) };
+    }
     return { source, value: null, fetched: now, expires: now + 30_000 };
   }
 }
@@ -351,6 +355,11 @@ function validPurpose(value) {
   return value;
 }
 
+function requireEntryIdentity(entry, identity) {
+  if (identity == null) fail(428, "Timesheet identity required");
+  if (identity !== `${entry.user_id}:${entry.task_id ?? entry.id}:${entry.begin}`) fail(409, "Timesheet changed before mutation");
+}
+
 async function createTimesheet(request, db, env, user) {
   const payload = await body(request);
   if ("resume_of" in payload && "purpose" in payload) fail(400, "Purpose cannot be supplied when resuming");
@@ -360,6 +369,7 @@ async function createTimesheet(request, db, env, user) {
   if ("resume_of" in payload) {
     if (!isId(payload.resume_of)) fail(400, "Invalid resume_of");
     source = await ownedEntry(db, numberId(payload.resume_of), user, true);
+    requireEntryIdentity(source, payload.identity);
     if (await first(db, "SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL", source.user_id, source.task_id ?? source.id)) fail(409, "Task already has a running entry");
   }
   const description = source ? source.description : requireText(payload, "description");
@@ -372,17 +382,34 @@ async function createTimesheet(request, db, env, user) {
     findNamed(db, "projects", payload.project, "project"),
     findNamed(db, "activities", payload.activity, "activity"),
   ]);
-  if ((await first(db, "SELECT archived FROM projects WHERE id = ?", project.id)).archived) fail(400, "Project is archived");
+  if ((await first(db, "SELECT archived FROM projects WHERE id = ?", project.id))?.archived) fail(400, "Project is archived");
   const begin = payload.begin == null ? new Date().toISOString() : iso(payload.begin, "Invalid begin datetime");
+  const nextId = "(SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM timesheets), 0)) + 1 FROM timesheet_id_sequence)";
   const insert = source
-    ? query(db, "INSERT INTO timesheets (user_id, project_id, activity_id, task_id, description, repo, purpose, begin) SELECT ?, project_id, activity_id, ?, description, repo, purpose, ? FROM timesheets WHERE id = ? AND user_id = ? AND COALESCE(task_id, id) = ? AND begin = ? AND NOT EXISTS (SELECT 1 FROM timesheets WHERE user_id IN (?, ?) AND COALESCE(task_id, id) = ? AND end IS NULL)", user.id, source.task_id ?? source.id, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.user_id, user.id, source.task_id ?? source.id)
-    : query(db, "INSERT INTO timesheets (user_id, project_id, activity_id, task_id, description, repo, purpose, begin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", user.id, project.id, activity.id, null, description, repo, purpose, begin);
-  const statements = [insert];
-  if (!source) statements.push(query(db, "UPDATE timesheets SET task_id = id WHERE id = last_insert_rowid()"));
-  const [result] = await db.batch(statements);
+    ? query(db, `INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, repo, purpose, begin)
+        SELECT ${nextId}, ?, source.project_id, source.activity_id, ?, source.description, source.repo, source.purpose, ?
+        FROM timesheets AS source JOIN projects ON projects.id = source.project_id
+        WHERE source.id = ? AND source.user_id = ? AND COALESCE(source.task_id, source.id) = ? AND source.begin = ?
+          AND projects.archived = 0
+          AND NOT EXISTS (
+            SELECT 1 FROM timesheets AS segment
+            WHERE segment.user_id IN (?, ?) AND COALESCE(segment.task_id, segment.id) = ?
+              AND (segment.end IS NULL OR julianday(segment.end) > julianday(?))
+          )`, user.id, source.task_id ?? source.id, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.user_id, user.id, source.task_id ?? source.id, begin)
+    : query(db, `INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, repo, purpose, begin)
+        SELECT ${nextId}, ?, id, ?, ${nextId}, ?, ?, ?, ? FROM projects WHERE id = ? AND archived = 0`,
+      user.id, activity.id, description, repo, purpose, begin, project.id);
+  const [result] = await db.batch([
+    insert,
+    query(db, "UPDATE timesheet_id_sequence SET last_id = MAX(last_id, COALESCE((SELECT MAX(id) FROM timesheets), 0))"),
+  ]);
   if (!result.meta.changes) {
-    if (source && await first(db, "SELECT 1 FROM timesheets WHERE id = ? AND user_id = ? AND COALESCE(task_id, id) = ? AND begin = ?", source.id, source.user_id, source.task_id ?? source.id, source.stored_begin)) fail(409, "Task already has a running entry");
-    fail(404, "Timesheet not found");
+    if (!source) fail(400, "Project is archived or unavailable");
+    const current = await first(db, `SELECT projects.archived FROM timesheets JOIN projects ON projects.id = timesheets.project_id
+      WHERE timesheets.id = ? AND user_id = ? AND COALESCE(task_id, timesheets.id) = ? AND begin = ?`, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin);
+    if (!current) fail(404, "Timesheet not found");
+    if (current.archived) fail(400, "Project is archived");
+    fail(409, "Task is running or resume begins before a previous segment ended");
   }
   return ownedEntry(db, result.meta.last_row_id, user);
 }
@@ -510,6 +537,8 @@ async function patchTimesheet(request, db, env, user, entryId) {
     return ownedEntry(db, entryId, user);
   }
   if ("tokens" in payload && "tokens_by_agent" in payload) fail(400, "Supply either tokens or tokens_by_agent");
+  const closesRunning = entry.end === null && ![...PATCH_FIELDS].some(key => key in payload);
+  if ("end" in payload || "end_reason" in payload || closesRunning) requireEntryIdentity(entry, payload.identity);
   if (payload.end === null && Date.parse(entry.begin) < Date.now() - staleHours(env) * 3_600_000) fail(409, "Cannot reopen a stale timesheet");
   if (payload.end === null && await first(db, "SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL AND id != ?", entry.user_id, entry.task_id ?? entry.id, entryId)) fail(409, "Task already has a running entry");
   const statements = [];
@@ -540,7 +569,7 @@ async function patchTimesheet(request, db, env, user, entryId) {
     const end = payload.end === null ? null : iso(payload.end, "Invalid end datetime");
     if (end !== null && Date.parse(end) < Date.parse(entry.begin)) fail(400, "end must not precede begin");
     statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ?, auto_closed = 0 WHERE id = ?", end, end === null ? null : payload.end_reason ?? "done", entryId));
-  } else if (entry.end === null && ("end_reason" in payload || ![...PATCH_FIELDS].some(key => key in payload))) {
+  } else if (entry.end === null && ("end_reason" in payload || closesRunning)) {
     const end = new Date().toISOString();
     if (Date.parse(end) < Date.parse(entry.begin)) fail(400, "end must not precede begin");
     // A concurrent end may have committed since the read; keep the first end.
@@ -656,6 +685,7 @@ async function route(request, env) {
     if (request.method === "GET") return response(await ownedEntry(db, entryId, user));
     if (request.method === "DELETE") {
       const entry = await ownedEntry(db, entryId, user, true);
+      requireEntryIdentity(entry, searchParams.get("identity"));
       await mutateTimesheet(db, entry, [
         query(db, "DELETE FROM timesheet_tokens WHERE timesheet_id = ?", entryId),
         query(db, "DELETE FROM timesheets WHERE id = ?", entryId),

@@ -64,7 +64,8 @@ def check_current_paused_target(page):
     expect(row.locator(".trow-dur")).to_have_text("2h 30m")
     row.get_by_role("button", name="Resume", exact=True).click()
     expect(page.locator(".live .trow[data-task-key='1:101'] [data-action=resume]")).to_be_enabled()
-    assert posts == [{"resume_of": 102}]
+    source = next(row for row in rows if row["id"] == 102)
+    assert posts == [{"resume_of": 102, "identity": f"{source['user_id']}:{source['task_id']}:{source['begin']}"}]
 
 
 def main():

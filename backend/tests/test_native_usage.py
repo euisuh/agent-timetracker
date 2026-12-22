@@ -568,3 +568,20 @@ def test_inherited_rows_without_matching_fork_marker_are_rejected(versioned, for
         lifecycle("task_started", turn="child-turn"), response("child", "child-response", turn="child-turn"),
         lifecycle("task_complete", turn="child-turn", at="2026-10-14T10:31:00Z")])
     assert_unavailable(collect(home, binding("root", "child")), "identity_mismatch")
+
+
+def test_observability_imports_delegation_without_printing_log_identities(store):
+    home, add = store
+    add()
+    add("child", parent="root", lines=[metadata("child", "root"),
+        lifecycle("task_started", turn="child-turn"), response("child", "child-response", turn="child-turn"),
+        lifecycle("task_complete", turn="child-turn", at="2026-10-14T10:31:00Z")])
+
+    report = native_usage.observe_turn("root", END, codex_home=home)
+
+    assert report["threads"] == [{"thread": 1, "parent": None}, {"thread": 2, "parent": 1}]
+    assert report["request_count"] == 2
+    assert report["counters"]["input"] == 60
+    assert report["coverage_reason"] is None
+    assert not any(private in json.dumps(report) for private in ("root", "child", str(home)))
+    assert native_usage.observe_turn("missing", END, codex_home=home)["coverage_reason"]

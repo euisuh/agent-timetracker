@@ -97,7 +97,10 @@ def receipt_path(state):
 def close(state, command="end"):
     state["now"] += timedelta(hours=1)
     assert log.main([command, "codex", str(state["current"]), "--work-dir", "/work"]) == 0
-    return [call[3] for call in state["calls"] if call[0] == "PATCH"][-1]
+    body = [call[3] for call in state["calls"] if call[0] == "PATCH"][-1].copy()
+    entry = state["entries"][state["current"]]
+    assert body.pop("identity") == f"4:{entry['task_id']}:{entry['begin']}"
+    return body
 
 
 @pytest.mark.parametrize("command", ["end", "pause"])
@@ -277,7 +280,7 @@ def test_manual_override_ignores_receipt_and_capability(setup):
     start(setup)
     receipt_path(setup).unlink()
     assert log.main(["end", "codex", "7", "--tokens-json", '{"input":42}']) == 0
-    assert setup["calls"][-1][3] == {"end_reason": "done", "tokens": {"input": 42}}
+    assert setup["calls"][-1][3] == {"end_reason": "done", "identity": "4:7:2026-10-14T10:00:00.000Z", "tokens": {"input": 42}}
     assert not any("capabilities" in call[1] for call in setup["calls"])
     assert setup["raw"] == []
 

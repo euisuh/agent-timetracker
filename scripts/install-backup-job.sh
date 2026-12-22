@@ -69,12 +69,14 @@ case "${1:-}" in
   *) echo "usage: $0 [--print-plist|--uninstall]" >&2; exit 2 ;;
 esac
 
-version=$(node -p "require('$REPO/package.json').devDependencies.wrangler")
 database_id=$(sed -n 's/.*"database_id": *"\([^"]*\)".*/\1/p' "$REPO/wrangler.jsonc" | head -1)
-[ -n "$version" ] && [ -n "$database_id" ] || { echo "could not read wrangler version or database_id" >&2; exit 1; }
+[ -n "$database_id" ] || { echo "could not read database_id" >&2; exit 1; }
 
 mkdir -p "$RUNNER" "$LOGS" "$(dirname "$PLIST")"
 cp "$REPO/scripts/backup-d1.sh" "$REPO/scripts/verify-d1-backup.py" "$RUNNER/"
+mkdir -p "$RUNNER/migrations"
+cp "$REPO"/migrations/*.sql "$RUNNER/migrations/"
+cp "$REPO"/scripts/backup-runner/package*.json "$RUNNER/"
 chmod 755 "$RUNNER/backup-d1.sh"
 cat > "$RUNNER/wrangler.jsonc" <<EOF
 {
@@ -83,7 +85,7 @@ cat > "$RUNNER/wrangler.jsonc" <<EOF
   "d1_databases": [{ "binding": "DB", "database_name": "timetracker", "database_id": "$database_id" }]
 }
 EOF
-npm install --prefix "$RUNNER" --no-audit --no-fund --silent "wrangler@$version"
+npm ci --prefix "$RUNNER" --no-audit --no-fund --silent
 
 unload
 print_plist > "$PLIST"

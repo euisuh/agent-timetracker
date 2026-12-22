@@ -169,12 +169,12 @@ hostnames) and returns `{"status":"ok","database":"D1"}` after a database read.
 | Load/filter work | `GET /api/timesheets` |
 | Open task details | `GET /api/timesheets/{id}` |
 | Start/resume | `POST /api/timesheets` |
-| Pause/end | `PATCH /api/timesheets/{id}` with `{"end_reason":"paused"}` or `{"end_reason":"done"}` |
+| Pause/end | `PATCH /api/timesheets/{id}` with `end_reason` set to `paused` or `done` and the entry identity |
 | Reopen | `PATCH /api/timesheets/{id}` with `{"end": null}` |
 | Refile a misclassified entry | `PATCH /api/timesheets/{id}` with `{"project": <id-or-name>}` |
 | Correct a task's intended purpose | `PATCH /api/timesheets/{id}` with `{"purpose":"research"}` or `{"purpose":null}`; all same-task segments |
 | Correct an entry's description | `PATCH /api/timesheets/{id}` with `{"description": "text"}` |
-| Delete an entry | `DELETE /api/timesheets/{id}` (owner or admin) |
+| Delete an entry | `DELETE /api/timesheets/{id}?identity=<encoded identity>` (owner or admin) |
 
 Search, chart rendering, theme, and dashboard-only completed/paused labels are
 client-side presentation. They do not have separate mutation endpoints.
@@ -228,7 +228,13 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
 - `GET /api/timesheets/{id}` — owner or admin.
 - `POST /api/timesheets` accepts optional `purpose` (`research`, `career`, `business`,
   `support`, or `null`); omitted means Unclassified. A resume inherits purpose
-  and rejects a supplied `purpose` key. The other accepted fields are `{"project": <id-or-name>, "activity": <id-or-name>, "description": "task text", "repo": <optional nonblank text>, "begin": <optional ISO 8601>}`. Send `{"resume_of": <entry id>}` to create a segment with that entry's project, activity, description, repo, and task ID. The authenticated user owns the new entry; omitted `begin` means now.
+  and rejects a supplied `purpose` key. The other accepted fields are `{"project": <id-or-name>, "activity": <id-or-name>, "description": "task text", "repo": <optional nonblank text>, "begin": <optional ISO 8601>}`. Send `{"resume_of": <entry id>, "identity": "<entry identity>"}` to create a segment with that entry's project, activity, description, repo, and task ID. The authenticated user owns the new entry; omitted `begin` means now. Resume rejects archived projects and a begin earlier than an existing segment's end.
+- Lifecycle requests carry the entry snapshot as `identity`, formed from
+  `user_id:task_id:begin` using the API's exact `begin` string and falling back
+  to `id` when `task_id` is null. Include it in pause, end, reopen, and resume
+  request bodies, and URL-encode it for single-entry deletion. Missing identity
+  yields `428` and a mismatch yields `409`. Task-wide mutations continue to
+  use their existing `task`, `owner`, and `begin` query parameters.
 - `PATCH /api/timesheets/{id}` — owner or admin. `{}` ends now with `end_reason: "done"`; `{"end": "<ISO 8601>"}` ends at that time; `{"end": null}` reopens. `{"end_reason": "done"|"paused"|"auto"}` ends now with that reason. `{"project": <id-or-name>}` reassigns a misfiled entry and `{"description": "text"}` corrects its text, neither of which ends the entry; combine any of them with `end` to do both. A tokens-only PATCH also ends the entry. Unknown project returns `400`, as does a blank description. `{"repo": "text"}` edits repository metadata with trimmed nonblank text, and `{"repo": null}` clears it; neither ends the entry. A blank string or another repo type returns `400`. Repo edits apply only to the addressed entry; the dashboard fans out changed repo metadata to all task segments and omits untouched repo metadata to preserve mixed history.
   A PATCH with `purpose` set to a supported value or `null` corrects purpose
   across all segments with the entry's owner and logical task ID, including the
@@ -307,7 +313,7 @@ curl -fsS -X PATCH \
   -H "X-AUTH-USER: $TT_USER" -H "X-AUTH-TOKEN: $TT_TOKEN" \
   -H "CF-Access-Client-ID: $TT_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $TT_ACCESS_CLIENT_SECRET" \
   -H 'Content-Type: application/json' \
-  "$TT_BASE_URL/api/timesheets/42" -d '{"end_reason":"paused"}'
+  "$TT_BASE_URL/api/timesheets/42" -d '{"end_reason":"paused","identity":"2:42:2026-10-14T10:00:00.000Z"}'
 ```
 
 Reopen:

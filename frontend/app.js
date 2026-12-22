@@ -115,6 +115,7 @@ const activeProjects = () => state.projects.filter(p => !p.archived);
 const activityOptions = selected => state.activities.map(a => `<option value="${a.id}"${a.id === selected || selected == null && a.name === 'Assigned Task' ? ' selected' : ''}>${escapeHtml(a.name)}</option>`).join('');
 const purposeOptions = selected => `<option value="">Unclassified</option>${purposeChoices.map(([value, label]) => `<option value="${value}"${value === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('')}`;
 const stableId = task => task.key;
+const entryIdentity = entry => `${entry.user_id}:${entry.task_id ?? entry.id}:${entry.begin}`;
 const taskMutationPath = entry => `/api/timesheets/${entry.id}?${new URLSearchParams({
   task: String(entry.task_id ?? entry.id), owner: String(entry.user_id), begin: entry.begin,
 })}`;
@@ -699,8 +700,10 @@ async function mutate(task, action) {
   render();
   try {
     if (!isAdminTask(task)) return;
-    if ((action === 'resume' || action === 'reopen') && !task.isRunning) await api('/api/timesheets', { method: 'POST', body: JSON.stringify({ resume_of: task.segments.at(-1).id }) });
-    else await api(`/api/timesheets/${task.segments.at(-1).id}`, { method: 'PATCH', body: JSON.stringify({ end_reason: action === 'pause' ? 'paused' : 'done' }) });
+    const segment = task.segments.at(-1);
+    const identity = entryIdentity(segment);
+    if ((action === 'resume' || action === 'reopen') && !task.isRunning) await api('/api/timesheets', { method: 'POST', body: JSON.stringify({ resume_of: segment.id, identity }) });
+    else await api(`/api/timesheets/${segment.id}`, { method: 'PATCH', body: JSON.stringify({ end_reason: action === 'pause' ? 'paused' : 'done', identity }) });
     if (action === 'reopen') state.modal = null;
     await load();
   } catch (error) { state.error = error.message; }

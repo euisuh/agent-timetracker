@@ -1,0 +1,7 @@
+{
+  "name": "timetracker-backup",
+  "private": true,
+  "dependencies": {
+    "wrangler": "4.149.0"
+  }
+}

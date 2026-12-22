@@ -288,3 +288,41 @@ def native_v1_tokens(binding, since, until, *, codex_home=None):
     except (OSError, sqlite3.Error, ValueError):
         failure["coverage_reason"] = "state_unavailable"
     return failure
+
+
+def observe_turn(thread_id, until, *, codex_home=None):
+    """Import the latest native turn for a local report without exposing trace identities."""
+    selected = create_binding(thread_id, codex_home=codex_home)
+    binding = selected["binding"]
+    if binding is None:
+        return {"coverage_reason": selected["coverage_reason"]}
+    participants = discover_participants(binding, until, codex_home=codex_home)
+    if participants["thread_ids"] is None:
+        return {"coverage_reason": participants["coverage_reason"]}
+    try:
+        root, turn = binding["root_thread_id"], binding["root_turn_id"]
+        with _Store(codex_home) as store:
+            trace = store.read(root)
+            since = next(item["timestamp"] for item in trace["starts"] if item["turn_id"] == turn)
+            threads = {ancestor for thread in participants["thread_ids"] for ancestor in store.ancestry(thread)}
+            ordered = sorted(threads, key=lambda thread: (len(store.ancestry(thread)), thread))
+            labels = {thread: index for index, thread in enumerate(ordered, 1)}
+            tree = [{"thread": labels[thread], "parent": labels.get(store.parent(thread))} for thread in ordered]
+    except _Unavailable as error:
+        return {"coverage_reason": str(error)}
+    except (OSError, sqlite3.Error, ValueError, StopIteration):
+        return {"coverage_reason": "state_unavailable"}
+    usage = native_v1_tokens({**binding, "thread_ids": participants["thread_ids"]}, since, until, codex_home=codex_home)
+    return {"threads": tree, **usage}
+
+
+if __name__ == "__main__":
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(description="Report the current Codex turn from local native logs")
+    parser.add_argument("--thread", default=os.environ.get("CODEX_THREAD_ID"), help="defaults to CODEX_THREAD_ID")
+    args = parser.parse_args()
+    result = observe_turn(args.thread, datetime.now(timezone.utc), codex_home=os.environ.get("CODEX_HOME"))
+    print(json.dumps(result, indent=2))
+    raise SystemExit(1 if result["coverage_reason"] else 0)

@@ -54,10 +54,19 @@ python3 -m pytest backend/tests -q   # CLI and token collectors
 ```
 
 `npm run test:browser` runs Playwright scenarios and needs a Chromium headless shell.
-Run `sh scripts/test-backup.sh` and `sh scripts/test-backup-failover.sh` on macOS to check export verification and retention.
+Run `npm run test:backup` to check restore verification, retention, and storage failover.
 
 Use the [backup verification toolkit](docs/OPERATIONS.md#backup-verification-and-restore-drills)
 to restore a SQL export in memory, report table counts, and check backup freshness.
+
+## Inspect a Codex turn locally
+
+Run `python3 backend/scripts/native_usage.py` from a Codex session, or pass
+`--thread <id>` to select a local thread. The command reads the latest turn and
+its delegation links from the supported native Codex logs. It reports numbered
+threads, parent links, completed response counts, and token totals as JSON.
+It needs no tracker account or network access. Incomplete or unsupported traces
+return a coverage reason. [Native log requirements](backend/README.md)
 
 ## Docs
 
