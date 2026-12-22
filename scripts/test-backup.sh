@@ -87,9 +87,19 @@ PATH="$TEST_ROOT:$PATH" sh "$RUNNER_TEST/backup-d1.sh" "$RUNNER_DEST" >/dev/null
 [ -n "$(find "$RUNNER_DEST" -name 'timetracker-*.sql' -type f)" ] || { echo 'runner-layout wrangler was not used' >&2; exit 1; }
 
 # The generated launchd plist runs from the runner directory and never from ~/Documents.
+# Linux runners validate the plist with Python when macOS plutil is unavailable.
+if ! command -v plutil >/dev/null 2>&1; then
+  cat > "$TEST_ROOT/plutil" <<'EOF'
+#!/bin/sh
+set -eu
+[ "$#" = 2 ] && [ "$1" = -lint ] || exit 2
+exec python3 -c 'import plistlib, sys; plistlib.load(sys.stdin.buffer)' < "$2"
+EOF
+  chmod +x "$TEST_ROOT/plutil"
+fi
 PLIST_OUT="$TEST_ROOT/job.plist"
 HOME="$TEST_HOME" RUNNER_DIR="$TEST_HOME/Library/Application Support/timetracker-backup" sh scripts/install-backup-job.sh --print-plist > "$PLIST_OUT"
-plutil -lint "$PLIST_OUT" >/dev/null
+PATH="$TEST_ROOT:$PATH" plutil -lint "$PLIST_OUT" >/dev/null
 grep -q "Application Support/timetracker-backup/backup-d1.sh" "$PLIST_OUT"
 grep -q "<key>WorkingDirectory</key>" "$PLIST_OUT"
 ! grep -q "/Documents/" "$PLIST_OUT" || { echo 'plist references ~/Documents' >&2; exit 1; }
