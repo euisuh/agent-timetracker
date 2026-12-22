@@ -60,6 +60,15 @@ EXPORT=$(find "$DEST" -name 'timetracker-*.sql' -type f)
 [ -n "$EXPORT" ]
 grep -q 'CREATE TABLE timesheets' "$EXPORT"
 
+sed 's/CREATE TABLE timesheet_id_sequence/CREATE TABLE "timesheet_id_sequence"/' "$EXPORT" > "$TEST_ROOT/quoted.sql"
+python3 scripts/verify-d1-backup.py "$TEST_ROOT/quoted.sql"
+sed 's/ CHECK (last_id >= 0)//' "$EXPORT" > "$TEST_ROOT/missing-check.sql"
+if python3 scripts/verify-d1-backup.py "$TEST_ROOT/missing-check.sql" > "$TEST_ROOT/schema-error" 2>&1; then exit 1; fi
+grep -q 'unexpected schema for timesheet_id_sequence' "$TEST_ROOT/schema-error"
+sed 's/CREATE INDEX timesheets_begin ON timesheets(begin)/CREATE INDEX timesheets_begin ON timesheets(end)/' "$EXPORT" > "$TEST_ROOT/wrong-index.sql"
+if python3 scripts/verify-d1-backup.py "$TEST_ROOT/wrong-index.sql" > "$TEST_ROOT/schema-error" 2>&1; then exit 1; fi
+grep -q 'unexpected schema for timesheets' "$TEST_ROOT/schema-error"
+
 if PATH="$TEST_ROOT:$PATH" WRANGLER="$FAKE_WRANGLER" EMPTY_EXPORT=1 sh scripts/backup-d1.sh "$DEST"; then
   echo 'empty export unexpectedly succeeded' >&2
   exit 1

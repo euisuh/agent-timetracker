@@ -244,7 +244,10 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   preserving its end timestamp and duration; `{"end_reason":"done"}`
   completes a paused task. Repeating it preserves the timestamp and tokens.
   Metadata-only and token-only edits of closed entries preserve their status.
-  Reopening returns `409` if another segment of the same task is running.
+  Only the latest segment can be reopened, ordered by begin time and then entry ID.
+  Reopening returns `409` if the segment is historical, stale, or another segment of the same task is running.
+  A `tokens_by_agent` PATCH returns `400` and rolls back all edits if any
+  per-counter total exceeds JavaScript's safe integer limit.
   `{"tokens": {"input": N, "output": N, "reasoning": N, "cache_read": N, "cache_write": N}}` sets the entry's flat totals, attributed to the entry's own user; any subset of keys is fine, unknown keys are ignored. `{"tokens_by_agent": {"<username>": {...same keys...}, ...}}` sets a per-agent breakdown row for each named user (must already exist, else `400`) and recomputes the flat totals as the sum across all rows on the entry — use this when one entry carries work from more than one agent (e.g. Claude delegating to Codex mid-task). A repeated call updates the named rows' given keys in place rather than duplicating or accumulating.
   A flat override with recognized token fields clears previous per-agent
   attribution and preserves unspecified flat fields. An empty or unknown-only

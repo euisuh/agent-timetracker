@@ -585,3 +585,9 @@ def test_observability_imports_delegation_without_printing_log_identities(store)
     assert report["coverage_reason"] is None
     assert not any(private in json.dumps(report) for private in ("root", "child", str(home)))
     assert native_usage.observe_turn("missing", END, codex_home=home)["coverage_reason"]
+    timeline = native_usage.observe_turn("root", END, codex_home=home, timeline=True)
+    assert timeline == {**report, "events": [
+        {"thread": 1, "event": "Started", "elapsed_ms": 0},
+        {"thread": 2, "event": "Started", "elapsed_ms": 0},
+        {"thread": 2, "event": "Completed", "elapsed_ms": 1_920_000},
+    ]}

@@ -157,6 +157,23 @@ test("reopen rechecks competing running segments inside its atomic batch", async
   } finally { db.sqlite.close(); }
 });
 
+test("reopen rejects a later segment closed just before the batch", async () => {
+  const db = database(() => {});
+  const begin = recent(db);
+  const batch = db.batch.bind(db);
+  db.batch = async statements => {
+    running(db.sqlite, 2, begin);
+    db.sqlite.prepare("UPDATE timesheets SET end = ?, end_reason = 'done' WHERE id = 43").run(begin);
+    return batch(statements);
+  };
+  try {
+    assert.equal((await mutation(db, "PATCH", { end: null, description: "wrong", identity: `2:42:${begin}` })).status, 409);
+    const entry = db.sqlite.prepare("SELECT end, description FROM timesheets WHERE id = 42").get();
+    assert.equal(entry.end, begin);
+    assert.equal(entry.description, "research task");
+  } finally { db.sqlite.close(); }
+});
+
 test("PATCH rejects source deletion or same-owner identity replacement", async () => {
   for (const replacement of [
     "DELETE FROM timesheets WHERE id = 42",

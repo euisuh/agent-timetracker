@@ -56,6 +56,7 @@ restore to roll back code-only incidents.
 
 The backup runner uses Python 3 and its standard SQLite module to restore each
 export in memory. It compares the restored schema with the shipped migrations,
+including table constraints, index definitions, and indexed columns. It
 checks SQLite integrity and foreign keys, and matches the restored counts and
 timesheet ID high-water mark against independent source queries taken before and
 after the export. A mismatch leaves existing backups in place. Reinstall the

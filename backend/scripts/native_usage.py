@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -290,7 +290,7 @@ def native_v1_tokens(binding, since, until, *, codex_home=None):
     return failure
 
 
-def observe_turn(thread_id, until, *, codex_home=None):
+def observe_turn(thread_id, until, *, codex_home=None, timeline=False):
     """Import the latest native turn for a local report without exposing trace identities."""
     selected = create_binding(thread_id, codex_home=codex_home)
     binding = selected["binding"]
@@ -308,11 +308,23 @@ def observe_turn(thread_id, until, *, codex_home=None):
             ordered = sorted(threads, key=lambda thread: (len(store.ancestry(thread)), thread))
             labels = {thread: index for index, thread in enumerate(ordered, 1)}
             tree = [{"thread": labels[thread], "parent": labels.get(store.parent(thread))} for thread in ordered]
+            events = []
+            if timeline:
+                for thread in ordered:
+                    trace = store.read(thread)
+                    for phase, kind in (("starts", "Started"), ("ends", "Completed")):
+                        events.extend({"thread": labels[thread], "event": kind,
+                                       "elapsed_ms": (item["timestamp"] - since) // timedelta(milliseconds=1)}
+                                      for item in trace[phase]
+                                      if item["root_turn_id"] == turn and since <= item["timestamp"] < until)
     except _Unavailable as error:
         return {"coverage_reason": str(error)}
     except (OSError, sqlite3.Error, ValueError, StopIteration):
         return {"coverage_reason": "state_unavailable"}
     usage = native_v1_tokens({**binding, "thread_ids": participants["thread_ids"]}, since, until, codex_home=codex_home)
+    if timeline:
+        events.sort(key=lambda item: (item["elapsed_ms"], item["thread"], item["event"] == "Completed"))
+        return {"threads": tree, "events": events, **usage}
     return {"threads": tree, **usage}
 
 
@@ -322,7 +334,8 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Report the current Codex turn from local native logs")
     parser.add_argument("--thread", default=os.environ.get("CODEX_THREAD_ID"), help="defaults to CODEX_THREAD_ID")
+    parser.add_argument("--timeline", action="store_true", help="include redacted lifecycle events for the offline explorer")
     args = parser.parse_args()
-    result = observe_turn(args.thread, datetime.now(timezone.utc), codex_home=os.environ.get("CODEX_HOME"))
+    result = observe_turn(args.thread, datetime.now(timezone.utc), codex_home=os.environ.get("CODEX_HOME"), timeline=args.timeline)
     print(json.dumps(result, indent=2))
     raise SystemExit(1 if result["coverage_reason"] else 0)

@@ -55,6 +55,7 @@ python3 -m pytest backend/tests -q   # CLI and token collectors
 
 `npm run test:browser` runs Playwright scenarios and needs a Chromium headless shell.
 Run `npm run test:backup` to check restore verification, retention, and storage failover.
+Worker API tests share a temporary D1 directory within each test file and remove it afterward.
 
 Use the [backup verification toolkit](docs/OPERATIONS.md#backup-verification-and-restore-drills)
 to restore a SQL export in memory, report table counts, and check backup freshness.
@@ -67,6 +68,18 @@ its delegation links from the supported native Codex logs. It reports numbered
 threads, parent links, completed response counts, and token totals as JSON.
 It needs no tracker account or network access. Incomplete or unsupported traces
 return a coverage reason. [Native log requirements](backend/README.md)
+
+To inspect the same turn in a browser, export a timeline and open
+[`frontend/trace.html`](frontend/trace.html) directly from the checkout.
+
+```sh
+python3 backend/scripts/native_usage.py --timeline > trace.json
+```
+
+Choose `trace.json` to see thread and parent numbers, relative event times, and
+coverage issues such as an incomplete child turn. Search by thread or lifecycle
+event. The browser reads the JSON locally. The export omits prompts, responses,
+paths, native IDs, and absolute timestamps.
 
 ## Docs
 

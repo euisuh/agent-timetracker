@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { after, before, beforeEach, test } from "node:test";
-import { headers, request, reset, start, stop } from "./harness.mjs";
+import { headers, request, reset, sql, start, stop } from "./harness.mjs";
 
 const auth = headers("alice", "test-token");
 const create = (body = {}, identity = auth) => request("/api/timesheets", { method: "POST", headers: identity, body: { project: "etc", activity: 1, description: "task", ...body } });
 const patch = (id, body, identity = auth) => request(`/api/timesheets/${id}`, { method: "PATCH", headers: identity, body });
 const get = async id => (await request(`/api/timesheets/${id}`, { headers: auth })).body;
-const sql = command => promisify(execFile)("node_modules/.bin/wrangler", ["d1", "execute", "timetracker", "--local", "--command", command]);
 
 before(start);
 beforeEach(reset);

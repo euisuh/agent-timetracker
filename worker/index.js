@@ -423,13 +423,17 @@ function validateTokenMap(value, label) {
 }
 
 async function mutateTimesheet(db, entry, statements, reopen = false) {
-  let condition = "id = ? AND user_id = ? AND begin = ? AND COALESCE(task_id, id) = ?";
+  let condition = "target.id = ? AND target.user_id = ? AND target.begin = ? AND COALESCE(target.task_id, target.id) = ?";
   const values = [entry.id, entry.user_id, entry.stored_begin, entry.task_id ?? entry.id];
   if (reopen) {
-    condition += " AND NOT EXISTS (SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL AND id != ?)";
-    values.push(entry.user_id, entry.task_id ?? entry.id, entry.id);
+    condition += ` AND NOT EXISTS (
+      SELECT 1 FROM timesheets AS segment
+      WHERE segment.user_id = target.user_id AND COALESCE(segment.task_id, segment.id) = COALESCE(target.task_id, target.id)
+        AND segment.id != target.id
+        AND (segment.end IS NULL OR (julianday(segment.begin), segment.id) > (julianday(target.begin), target.id))
+    )`;
   }
-  const identity = `SELECT 1 FROM timesheets WHERE ${condition}`;
+  const identity = `SELECT 1 FROM timesheets AS target WHERE ${condition}`;
   // An invalid JSON sentinel aborts the whole D1 batch before any mutation.
   const guard = query(db, `SELECT json(CASE WHEN EXISTS (${identity}) THEN '1' ELSE 'stale' END)`, ...values);
   try {
@@ -540,7 +544,6 @@ async function patchTimesheet(request, db, env, user, entryId) {
   const closesRunning = entry.end === null && ![...PATCH_FIELDS].some(key => key in payload);
   if ("end" in payload || "end_reason" in payload || closesRunning) requireEntryIdentity(entry, payload.identity);
   if (payload.end === null && Date.parse(entry.begin) < Date.now() - staleHours(env) * 3_600_000) fail(409, "Cannot reopen a stale timesheet");
-  if (payload.end === null && await first(db, "SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL AND id != ?", entry.user_id, entry.task_id ?? entry.id, entryId)) fail(409, "Task already has a running entry");
   const statements = [];
   const { fields, values } = await timesheetMetadata(db, payload);
   if (fields.length) statements.push(query(db, `UPDATE timesheets SET ${fields.join(", ")} WHERE id = ?`, ...values, entryId));
@@ -578,9 +581,21 @@ async function patchTimesheet(request, db, env, user, entryId) {
     statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ?", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
   }
   if ("tokens_by_agent" in payload) {
-    statements.push(query(db, `UPDATE timesheets SET ${TOKEN_KEYS.map(key => `tokens_${key} = (SELECT COALESCE(SUM(${key}), 0) FROM timesheet_tokens WHERE timesheet_id = timesheets.id)`).join(", ")} WHERE id = ?`, entryId));
+    // Raise SQLite's integer overflow error inside the batch so all edits roll back.
+    const totals = TOKEN_KEYS.map(key => `tokens_${key} = (
+      SELECT CASE WHEN SUM(${key}) > ${Number.MAX_SAFE_INTEGER} THEN abs(-9223372036854775808) ELSE COALESCE(SUM(${key}), 0) END
+      FROM timesheet_tokens WHERE timesheet_id = timesheets.id
+    )`);
+    statements.push(query(db, `UPDATE timesheets SET ${totals.join(", ")} WHERE id = ?`, entryId));
   }
-  if (statements.length) await mutateTimesheet(db, entry, statements, payload.end === null);
+  try {
+    if (statements.length) await mutateTimesheet(db, entry, statements, payload.end === null);
+  } catch (error) {
+    if ("tokens_by_agent" in payload && error instanceof Error && error.message.includes("integer overflow")) {
+      fail(400, "Total tokens per counter exceed the safe integer limit");
+    }
+    throw error;
+  }
   return ownedEntry(db, entryId, user);
 }
 

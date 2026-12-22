@@ -5,6 +5,7 @@ import argparse
 import json
 from contextlib import closing
 from pathlib import Path
+import re
 import sqlite3
 import time
 
@@ -20,11 +21,29 @@ def authorize(action, *_):
     return sqlite3.SQLITE_OK
 
 
+def normalize_sql(sql):
+    if sql is None:
+        return None
+    tokens = re.findall(r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`(?:``|[^`])*`|\[[^\]]*\]|\w+|[^\s]", sql, re.S)
+    return tuple(
+        token if token.startswith("'") else token.strip('"\x60[]').lower()
+        for token in tokens if not token.startswith(("--", "/*"))
+    )
+
+
 def schema(db, table):
+    definition = db.execute(
+        "SELECT sql FROM main.sqlite_schema WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone()[0]
+    indexes = {
+        name: (normalize_sql(sql), db.execute("SELECT * FROM pragma_index_xinfo(?, 'main')", (name,)).fetchall())
+        for name, sql in db.execute("SELECT name, sql FROM main.sqlite_schema WHERE type = 'index' AND tbl_name = ?", (table,))
+    }
     return (
         db.execute(f"PRAGMA main.table_info({table})").fetchall(),
         set(db.execute(f"PRAGMA main.foreign_key_list({table})")),
-        set(db.execute("SELECT name FROM main.sqlite_schema WHERE type = 'index' AND tbl_name = ?", (table,))),
+        normalize_sql(definition),
+        indexes,
     )
 
 

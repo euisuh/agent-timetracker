@@ -117,3 +117,18 @@ test("reopening rejects a second running segment of the same task", async () => 
   const repeated = await request(`/api/timesheets/${resumed.body.id}`, { method: "PATCH", headers: auth, body: { end: null } });
   assert.equal(repeated.status, 200);
 });
+
+test("only the latest closed segment can reopen", async () => {
+  const first = await entry();
+  const patch = (id, body) => request(`/api/timesheets/${id}`, { method: "PATCH", headers: auth, body });
+  const paused = await patch(first.id, { end_reason: "paused" });
+  assert.equal(paused.status, 200);
+  const resumed = await request("/api/timesheets", { method: "POST", headers: auth, body: { resume_of: first.id } });
+  assert.equal(resumed.status, 200);
+  assert.equal((await patch(resumed.body.id, { end_reason: "done" })).status, 200);
+  assert.equal((await patch(first.id, { end: null, description: "must roll back" })).status, 409);
+  assert.deepEqual((await request(`/api/timesheets/${first.id}`, { headers: auth })).body, paused.body);
+  const latest = await patch(resumed.body.id, { end: null });
+  assert.equal(latest.status, 200);
+  assert.equal(latest.body.end, null);
+});
