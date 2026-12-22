@@ -50,8 +50,8 @@ if ! "$WRANGLER" d1 export timetracker --remote --output "$OUT"; then
 fi
 
 [ -s "$OUT" ] || fail "export is empty"
-if ! grep -q 'CREATE TABLE timesheets' "$OUT"; then
-  fail "export does not contain timesheets"
+if ! python3 "$HERE/verify-d1-backup.py" "$OUT"; then
+  fail "export failed restore verification"
 fi
 
 FINAL="$DEST/timetracker-$(date +%Y%m%d-%H%M%S)-${ATTEMPT##*.}.sql"

@@ -134,12 +134,12 @@ export function formatRoute(state) {
 
 export const dayKey = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
-export function groupByDay(entries, userId = null, now = Date.now()) {
+export function groupByDay(entries, userId = null, now = Date.now(), from = -Infinity) {
   const map = new Map();
   for (const e of entries) {
     if (userId != null && e.user_id !== userId) continue;
     const end = Math.min(e.end ? new Date(e.end).getTime() : now, now);
-    let begin = new Date(e.begin).getTime();
+    let begin = Math.max(new Date(e.begin).getTime(), from);
     while (begin < end) {
       const day = new Date(begin), next = new Date(begin);
       next.setDate(next.getDate() + 1);

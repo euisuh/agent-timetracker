@@ -3,6 +3,8 @@ set -eu
 
 TEST_ROOT=$(mktemp -d)
 export TEST_ROOT
+BACKUP_SCHEMA="$PWD/migrations/0001_initial_schema.sql"
+export BACKUP_SCHEMA
 trap 'rm -rf "$TEST_ROOT"' EXIT
 FAKE_WRANGLER="$TEST_ROOT/wrangler"
 TEST_HOME="$TEST_ROOT/home"
@@ -29,7 +31,13 @@ elif [ "${FAIL_EXPORT:-0}" = 1 ]; then
 elif [ "${NO_TABLE:-0}" = 1 ]; then
   printf 'CREATE TABLE other (id TEXT);\n' > "$OUT"
 else
-  printf 'CREATE TABLE timesheets (id TEXT);\n-- %s\n' "${TAG:-default}" > "$OUT"
+  cp "$BACKUP_SCHEMA" "$OUT"
+  if [ "${TRUNCATED_EXPORT:-0}" = 1 ]; then
+    printf 'INSERT INTO timesheets VALUES (1,' >> "$OUT"
+  elif [ "${BAD_REFERENCE:-0}" = 1 ]; then
+    printf "INSERT INTO projects (id, name, customer_id) VALUES (1, 'orphan', 99);\n" >> "$OUT"
+  fi
+  printf '\n-- %s\n' "${TAG:-default}" >> "$OUT"
 fi
 sleep "${SLEEP_N:-0}"
 EOF
@@ -54,7 +62,7 @@ fi
 # A wrangler installed next to the script (the launchd runner layout) is used without WRANGLER set.
 RUNNER_TEST="$TEST_ROOT/runner"
 mkdir -p "$RUNNER_TEST/node_modules/.bin"
-cp scripts/backup-d1.sh "$RUNNER_TEST/backup-d1.sh"
+cp scripts/backup-d1.sh scripts/verify-d1-backup.py "$RUNNER_TEST/"
 cp "$FAKE_WRANGLER" "$RUNNER_TEST/node_modules/.bin/wrangler"
 RUNNER_DEST="$TEST_ROOT/runner-backups"
 PATH="$TEST_ROOT:$PATH" sh "$RUNNER_TEST/backup-d1.sh" "$RUNNER_DEST" >/dev/null 2>&1
@@ -122,7 +130,13 @@ printf 'unrelated' > "$COLLISION_DEST/unrelated.txt"
 OLD="$COLLISION_DEST/timetracker-old.sql"
 printf 'CREATE TABLE timesheets (id TEXT);\n' > "$OLD"
 touch -t 202001010000 "$OLD"
-if FAIL_EXPORT=1 sh scripts/backup-d1.sh "$COLLISION_DEST" >/dev/null 2>&1; then exit 1; fi
+for MODE in FAIL_EXPORT TRUNCATED_EXPORT BAD_REFERENCE; do
+  if env "$MODE=1" sh scripts/backup-d1.sh "$COLLISION_DEST" >/dev/null 2>&1; then exit 1; fi
+  [ -f "$OLD" ]
+done
+python3 scripts/verify-d1-backup.py "$COLLISION_DEST" --max-age-hours 1 | grep -q 'timesheets=0'
+if python3 scripts/verify-d1-backup.py "$OLD" --max-age-hours 1 >"$TEST_ROOT/stale" 2>&1; then exit 1; fi
+grep -q 'limit 1h' "$TEST_ROOT/stale"
 [ -f "$OLD" ]
 [ "$(cat "$COLLISION_DEST/.attempt.other/x")" = foreign ]
 [ "$(cat "$COLLISION_DEST/unrelated.txt")" = unrelated ]

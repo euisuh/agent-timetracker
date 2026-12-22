@@ -54,6 +54,10 @@ python3 -m pytest backend/tests -q   # CLI and token collectors
 ```
 
 `npm run test:browser` runs Playwright scenarios and needs a Chromium headless shell.
+Run `sh scripts/test-backup.sh` and `sh scripts/test-backup-failover.sh` on macOS to check export verification and retention.
+
+Use the [backup verification toolkit](docs/OPERATIONS.md#backup-verification-and-restore-drills)
+to restore a SQL export in memory, report table counts, and check backup freshness.
 
 ## Docs
 

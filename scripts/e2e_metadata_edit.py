@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Optional metadata edits preserve untouched history and failed drafts."""
+from urllib.parse import parse_qs, urlsplit
+
 from playwright.sync_api import expect, sync_playwright
 
 import e2e_dashboard as dashboard
@@ -27,7 +29,9 @@ def check_task_payloads(page):
     patches = []
 
     def patch(route):
-        patches.append({"id": int(route.request.url.rsplit("/", 1)[1]), "body": route.request.post_data_json})
+        url = urlsplit(route.request.url)
+        assert parse_qs(url.query) == {"owner": ["1"], "task": ["201"], "begin": [ENTRIES[-1]["begin"]]}
+        patches.append({"id": int(url.path.rsplit("/", 1)[1]), "body": route.request.post_data_json})
         route.fulfill(json={})
 
     page.route("**/api/timesheets/*", patch)
@@ -42,17 +46,17 @@ def check_task_payloads(page):
         form.locator(f"[name={field}]").fill(value)
         form.get_by_role("button", name="Save changes").click()
         expect(form.locator(f"[name={field}]")).to_have_value("metadata fixture" if field == "description" else "b")
-        assert patches == [{"id": i, "body": body} for i in (201, 202)]
+        assert patches == [{"id": 202, "body": body}]
     patches.clear()
     form.locator("[name=repo]").fill(" b ")
     form.locator("[name=description]").fill("same repo")
     form.get_by_role("button", name="Save changes").click()
     expect(form.locator("[name=description]")).to_have_value("metadata fixture")
-    assert patches == [{"id": i, "body": {"description": "same repo"}} for i in (201, 202)]
+    assert patches == [{"id": 202, "body": {"description": "same repo"}}]
 
 
 def check_task_drafts(page):
-    # A single segment makes duplicate submissions distinguishable from fan-out.
+    # Hold the task request to check duplicate submissions and draft preservation.
     fixture(page, [ENTRIES[-1]])
     pending = []
     page.route("**/api/timesheets/*", lambda route: pending.append(route))

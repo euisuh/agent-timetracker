@@ -3,6 +3,7 @@ const COUNTER_FORMAT = "codex_response_exclusive_v1";
 const PATCH_FIELDS = new Set(["project", "activity", "description", "repo", "purpose"]);
 const JSON_HEADERS = { "content-type": "application/json; charset=UTF-8", "cache-control": "no-store" };
 const MAX_TEXT = 1000;
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
 let cachedJwks;
 
 class HttpError extends Error {
@@ -46,7 +47,29 @@ function patchRepo(payload) {
 
 async function body(request) {
   try {
-    const value = await request.json();
+    if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) fail(413, "JSON body too large");
+    const stream = request.body;
+    if (!stream) fail(400, "Invalid JSON body");
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    const chunks = [];
+    let bytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_BODY_BYTES) {
+          void reader.cancel().catch(() => {});
+          fail(413, "JSON body too large");
+        }
+        chunks.push(decoder.decode(value, { stream: true }));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    chunks.push(decoder.decode());
+    const value = JSON.parse(chunks.join(""));
     if (!isObject(value)) fail(400, "Invalid JSON object");
     return value;
   } catch (error) {
@@ -191,8 +214,8 @@ async function sweepStaleEntries(db, env, userId) {
   const hours = staleHours(env);
   const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
   const clause = userId == null ? "" : " AND user_id = ?";
-  const rows = await all(db, `SELECT id, begin FROM timesheets WHERE end IS NULL AND begin < ?${clause}`, cutoff, ...(userId == null ? [] : [userId]));
-  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND end IS NULL", new Date(Date.parse(outputDate(row.begin)) + hours * 3_600_000).toISOString(), row.id));
+  const rows = await all(db, `SELECT id, user_id, begin FROM timesheets WHERE end IS NULL AND begin < ?${clause}`, cutoff, ...(userId == null ? [] : [userId]));
+  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND begin < ? AND end IS NULL", new Date(Date.parse(outputDate(row.begin)) + hours * 3_600_000).toISOString(), row.id, row.user_id, row.begin, cutoff));
   let closed = 0;
   for (let offset = 0; offset < updates.length; offset += 1000) {
     const results = await db.batch(updates.slice(offset, offset + 1000));
@@ -352,7 +375,7 @@ async function createTimesheet(request, db, env, user) {
   if ((await first(db, "SELECT archived FROM projects WHERE id = ?", project.id)).archived) fail(400, "Project is archived");
   const begin = payload.begin == null ? new Date().toISOString() : iso(payload.begin, "Invalid begin datetime");
   const insert = source
-    ? query(db, "INSERT INTO timesheets (user_id, project_id, activity_id, task_id, description, repo, purpose, begin) SELECT ?, ?, ?, ?, ?, ?, purpose, ? FROM timesheets WHERE id = ? AND user_id = ? AND COALESCE(task_id, id) = ? AND begin = ? AND NOT EXISTS (SELECT 1 FROM timesheets WHERE user_id IN (?, ?) AND COALESCE(task_id, id) = ? AND end IS NULL)", user.id, project.id, activity.id, source.task_id ?? source.id, description, repo, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.user_id, user.id, source.task_id ?? source.id)
+    ? query(db, "INSERT INTO timesheets (user_id, project_id, activity_id, task_id, description, repo, purpose, begin) SELECT ?, project_id, activity_id, ?, description, repo, purpose, ? FROM timesheets WHERE id = ? AND user_id = ? AND COALESCE(task_id, id) = ? AND begin = ? AND NOT EXISTS (SELECT 1 FROM timesheets WHERE user_id IN (?, ?) AND COALESCE(task_id, id) = ? AND end IS NULL)", user.id, source.task_id ?? source.id, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.user_id, user.id, source.task_id ?? source.id)
     : query(db, "INSERT INTO timesheets (user_id, project_id, activity_id, task_id, description, repo, purpose, begin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", user.id, project.id, activity.id, null, description, repo, purpose, begin);
   const statements = [insert];
   if (!source) statements.push(query(db, "UPDATE timesheets SET task_id = id WHERE id = last_insert_rowid()"));
@@ -430,6 +453,55 @@ async function applyReviewedPurpose(db, entry, payload) {
   }
 }
 
+async function timesheetMetadata(db, payload) {
+  const fields = [];
+  const values = [];
+  if ("project" in payload) {
+    const project = await findNamed(db, "projects", payload.project, "project");
+    if (project.archived) fail(400, "Project is archived");
+    fields.push("project_id = ?");
+    values.push(project.id);
+  }
+  if ("activity" in payload) {
+    const activity = await findNamed(db, "activities", payload.activity, "activity");
+    fields.push("activity_id = ?");
+    values.push(activity.id);
+  }
+  if ("description" in payload) {
+    fields.push("description = ?");
+    values.push(requireText(payload, "description"));
+  }
+  if ("repo" in payload) {
+    fields.push("repo = ?");
+    values.push(patchRepo(payload));
+  }
+  return { fields, values };
+}
+
+async function mutateTask(request, db, user, entryId, params) {
+  const entry = await ownedEntry(db, entryId, user, true);
+  const taskId = entry.task_id ?? entry.id;
+  if (params.get("owner") !== String(entry.user_id) || params.get("task") !== String(taskId) || params.get("begin") !== entry.begin) fail(409, "Task changed before mutation");
+  const task = "user_id = ? AND COALESCE(task_id, id) = ?";
+  const statements = [];
+  if (request.method === "DELETE") {
+    statements.push(query(db, `DELETE FROM timesheet_tokens WHERE timesheet_id IN (SELECT id FROM timesheets WHERE ${task})`, entry.user_id, taskId));
+    statements.push(query(db, `DELETE FROM timesheets WHERE ${task}`, entry.user_id, taskId));
+  } else {
+    const payload = await body(request);
+    const keys = Object.keys(payload);
+    if (!keys.length || keys.some(key => !PATCH_FIELDS.has(key))) fail(400, "Invalid task metadata");
+    const { fields, values } = await timesheetMetadata(db, payload);
+    if ("purpose" in payload) {
+      fields.push("purpose = ?");
+      values.push(validPurpose(payload.purpose));
+    }
+    statements.push(query(db, `UPDATE timesheets SET ${fields.join(", ")} WHERE ${task}`, ...values, entry.user_id, taskId));
+  }
+  await mutateTimesheet(db, entry, statements);
+  return empty();
+}
+
 async function patchTimesheet(request, db, env, user, entryId) {
   const entry = await ownedEntry(db, entryId, user, true);
   const payload = await body(request);
@@ -441,17 +513,8 @@ async function patchTimesheet(request, db, env, user, entryId) {
   if (payload.end === null && Date.parse(entry.begin) < Date.now() - staleHours(env) * 3_600_000) fail(409, "Cannot reopen a stale timesheet");
   if (payload.end === null && await first(db, "SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL AND id != ?", entry.user_id, entry.task_id ?? entry.id, entryId)) fail(409, "Task already has a running entry");
   const statements = [];
-  if ("project" in payload) {
-    const project = await findNamed(db, "projects", payload.project, "project");
-    if (project.archived) fail(400, "Project is archived");
-    statements.push(query(db, "UPDATE timesheets SET project_id = ? WHERE id = ?", project.id, entryId));
-  }
-  if ("activity" in payload) {
-    const activity = await findNamed(db, "activities", payload.activity, "activity");
-    statements.push(query(db, "UPDATE timesheets SET activity_id = ? WHERE id = ?", activity.id, entryId));
-  }
-  if ("description" in payload) statements.push(query(db, "UPDATE timesheets SET description = ? WHERE id = ?", requireText(payload, "description"), entryId));
-  if ("repo" in payload) statements.push(query(db, "UPDATE timesheets SET repo = ? WHERE id = ?", patchRepo(payload), entryId));
+  const { fields, values } = await timesheetMetadata(db, payload);
+  if (fields.length) statements.push(query(db, `UPDATE timesheets SET ${fields.join(", ")} WHERE id = ?`, ...values, entryId));
   if ("purpose" in payload) statements.push(query(db, "UPDATE timesheets SET purpose = ? WHERE user_id = ? AND COALESCE(task_id, id) = ?", validPurpose(payload.purpose), entry.user_id, entry.task_id ?? entry.id));
   if ("end_reason" in payload && !["done", "paused", "auto"].includes(payload.end_reason)) fail(400, "Invalid end_reason");
   if ("tokens" in payload) {
@@ -493,7 +556,7 @@ async function patchTimesheet(request, db, env, user, entryId) {
 }
 
 async function route(request, env) {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   const db = env.DB;
   if (pathname === "/health") {
     await first(db, "SELECT 1 AS ok");
@@ -589,6 +652,7 @@ async function route(request, env) {
   const timesheetPath = /^\/api\/timesheets\/(\d+)$/.exec(pathname);
   if (timesheetPath) {
     const entryId = Number(timesheetPath[1]);
+    if (searchParams.has("task") && ["PATCH", "DELETE"].includes(request.method)) return mutateTask(request, db, user, entryId, searchParams);
     if (request.method === "GET") return response(await ownedEntry(db, entryId, user));
     if (request.method === "DELETE") {
       const entry = await ownedEntry(db, entryId, user, true);

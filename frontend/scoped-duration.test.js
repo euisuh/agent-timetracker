@@ -50,3 +50,10 @@ test('local day boundaries use the 23-hour DST calendar day', () => {
   `], { cwd: new URL('.', import.meta.url), env: { ...process.env, TZ: 'America/New_York' }, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 });
+
+test('activity aggregation clips old intervals before creating day buckets', () => {
+  const from = new Date(2026, 0, 1).getTime();
+  const now = from + 3600000;
+  const entries = [{ user_id: 1, begin: '1900-01-01T00:00:00Z', end: null }];
+  assert.deepEqual([...groupByDay(entries, 1, now, from)], [[dayKey(new Date(from)), 3600000]]);
+});

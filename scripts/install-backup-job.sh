@@ -74,7 +74,7 @@ database_id=$(sed -n 's/.*"database_id": *"\([^"]*\)".*/\1/p' "$REPO/wrangler.js
 [ -n "$version" ] && [ -n "$database_id" ] || { echo "could not read wrangler version or database_id" >&2; exit 1; }
 
 mkdir -p "$RUNNER" "$LOGS" "$(dirname "$PLIST")"
-cp "$REPO/scripts/backup-d1.sh" "$RUNNER/backup-d1.sh"
+cp "$REPO/scripts/backup-d1.sh" "$REPO/scripts/verify-d1-backup.py" "$RUNNER/"
 chmod 755 "$RUNNER/backup-d1.sh"
 cat > "$RUNNER/wrangler.jsonc" <<EOF
 {

@@ -50,7 +50,27 @@ npm exec -- wrangler d1 time-travel restore timetracker --timestamp=2026-10-05T0
 Run the verification commands above after either rollback. Do not use a data
 restore to roll back code-only incidents.
 
-## Local restore drill
+## Backup verification and restore drills
+
+The backup runner uses Python 3 and its standard SQLite module to restore each
+export in memory. It checks required tables, SQLite integrity, and foreign keys
+before publishing the SQL file or applying retention. Reinstall the launchd job
+with `scripts/install-backup-job.sh` to deploy the verifier alongside the runner.
+
+Verify a particular export or check the newest backup at the intended destination.
+
+```sh
+python3 scripts/verify-d1-backup.py "$BACKUP"
+python3 scripts/verify-d1-backup.py /Volumes/BACKUP_DISK/backups/timetracker --max-age-hours 36
+```
+
+The verifier prints the backup age and restored row counts on success. Schedule
+the second command in your monitoring system and alert on its nonzero exit.
+Use the intended disk path to catch stale external copies even when fallback
+backups still succeed. Use source row counts to confirm completeness if a
+syntactically valid partial export is suspected.
+
+### Local D1 restore drill
 
 Observed recovery checks are recorded in the private source repository, not in this snapshot.
 

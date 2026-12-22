@@ -2,6 +2,8 @@
 """Historical durations retain current owner-scoped lifecycle and targets."""
 from pathlib import Path
 
+from urllib.parse import urlsplit
+
 from playwright.sync_api import expect, sync_playwright
 
 import e2e_dashboard as dashboard
@@ -17,7 +19,7 @@ def check_completed_resume(page):
     page.route("**/api/timesheets", lambda route: route.fulfill(json=rows))
     mutations = []
     def patch(route):
-        mutations.append((route.request.url.rsplit('/', 1)[-1], route.request.post_data_json))
+        mutations.append((urlsplit(route.request.url).path.rsplit('/', 1)[-1], route.request.post_data_json))
         for row in rows:
             if row['user_id'] == 1 and (row['task_id'] or row['id']) == 101:
                 row['purpose'] = route.request.post_data_json['purpose']

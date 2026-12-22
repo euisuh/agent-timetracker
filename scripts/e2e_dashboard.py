@@ -22,7 +22,7 @@ CHECKS = {
     "empty-state": "empty data has a distinct message",
     "orphan-paused": "old paused task is absent from Live now",
     "auto-closed-tag": "auto-closed task is visibly tagged",
-    "refile": "admin refile PATCHes every task segment",
+    "refile": "admin refile sends one task-wide PATCH",
     "reports": "reports page renders summary, trend and attention tables",
 }
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,7 +108,7 @@ def check_refile(page):
     page.locator("[data-edit-task-form]").evaluate("form => form.requestSubmit()")
     page.wait_for_timeout(100)
     patches = page.evaluate("fetch('/api/patches').then(res => res.json())")
-    assert patches == [{"id": 4, "body": {"project": 3}}, {"id": 5, "body": {"project": 3}}]
+    assert patches == [{"id": 5, "body": {"project": 3}}]
 
 
 def check_reports(page):

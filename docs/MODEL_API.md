@@ -336,6 +336,19 @@ curl -fsS -X PATCH \
 - Unknown project: call `GET /api/projects`; never assume seeded names remain unchanged.
 - D1 is the production database. Use Cloudflare D1 Time Travel for a production rollback; do not delete a database merely to recover one token.
 
+### Task-wide metadata edits and deletion
+
+Send `PATCH` or `DELETE` to
+`/api/timesheets/{segmentId}?task={taskId}&owner={userId}&begin={begin}`.
+Use a segment from the task, its `user_id`, and its URL-encoded `begin` from
+the API. Use the segment ID as the task ID for a legacy root with a null
+`task_id`. A mismatched identity returns 409. PATCH accepts any combination of
+`project`, `activity`, `description`, `repo`, and `purpose`. Both methods
+commit as one owner-scoped transaction and return 204. [D1 batch transactions](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
+
+JSON requests over
+4 MiB return 413.
+
 ## Migrations and backup
 
 | Migration | Change |

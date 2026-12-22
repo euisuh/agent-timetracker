@@ -48,12 +48,14 @@ function database(interleave) {
   };
 }
 
-const mutation = (db, method, body, interleave) => {
-  const request = new Request("https://time-api.example.com/api/timesheets/42", {
-    method, headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" },
-    ...(method === "DELETE" ? {} : { body: JSON.stringify(body) }),
-  });
-  if (interleave) request.json = async () => { interleave(db.sqlite); return body; };
+const mutation = (db, method, body, interleave, search = "") => {
+  const options = { method, headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" } };
+  if (method !== "DELETE") options.body = JSON.stringify(body);
+  const request = new Request(`https://time-api.example.com/api/timesheets/42${search}`, options);
+  if (interleave) {
+    const stream = request.body;
+    Object.defineProperty(request, "body", { get() { interleave(db.sqlite); return stream; } });
+  }
   return worker.fetch(request, { DB: db });
 };
 
@@ -167,4 +169,69 @@ test("PATCH rejects source deletion or same-owner identity replacement", async (
       if (row) assert.equal(row.description, "research task");
     } finally { db.sqlite.close(); }
   }
+});
+
+const taskQuery = "?task=42&owner=2&begin=2026-01-01T00%3A00%3A00.000Z";
+
+test("task metadata and deletion affect all owned segments and preserve another owner's task", async () => {
+  const db = database(() => {});
+  try {
+    db.sqlite.exec("UPDATE timesheets SET task_id = NULL WHERE id = 42");
+    db.sqlite.exec("INSERT INTO users (id, username, role, active, token_hash) VALUES (3, 'bob', 'user', 1, 'unused')");
+    running(db.sqlite, 2, "2026-01-01T02:00:00Z");
+    db.sqlite.exec(`INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin)
+      VALUES (44, 3, 1, 1, 42, 'other owner', '2026-01-01T03:00:00Z');
+      INSERT INTO timesheet_tokens (timesheet_id, user_id, input) VALUES (43, 2, 5), (44, 3, 10)`);
+    assert.equal((await mutation(db, "PATCH", { description: "wrong", purpose: "invalid" }, null, taskQuery)).status, 400);
+    assert.equal(db.sqlite.prepare("SELECT description FROM timesheets WHERE id = 42").get().description, "research task");
+    assert.equal((await mutation(db, "PATCH", { description: "edited", purpose: "support" }, null, taskQuery)).status, 204);
+    assert.deepEqual(db.sqlite.prepare("SELECT description, purpose FROM timesheets ORDER BY id").all().map(row => [row.description, row.purpose]),
+      [["edited", "support"], ["edited", "support"], ["other owner", null]]);
+    assert.equal((await mutation(db, "DELETE", null, null, taskQuery.replace("owner=2", "owner=3"))).status, 409);
+    const batch = db.batch.bind(db);
+    db.batch = statements => batch([...statements, db.prepare("SELECT json(?)").bind("invalid")]);
+    assert.equal((await mutation(db, "DELETE", null, null, taskQuery)).status, 500);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS total FROM timesheet_tokens").get().total, 2);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS total FROM timesheets").get().total, 3);
+    db.batch = batch;
+    assert.equal((await mutation(db, "DELETE", null, null, taskQuery)).status, 204);
+    assert.deepEqual(db.sqlite.prepare("SELECT id FROM timesheets").all().map(row => row.id), [44]);
+    assert.deepEqual(db.sqlite.prepare("SELECT timesheet_id FROM timesheet_tokens").all().map(row => row.timesheet_id), [44]);
+  } finally { db.sqlite.close(); }
+});
+
+test("stale sweep skips IDs reused after selection", async () => {
+  const db = database(() => {});
+  try {
+    db.sqlite.exec("UPDATE timesheets SET end = NULL WHERE id = 42");
+    const batch = db.batch.bind(db);
+    db.batch = statements => { replaceOwner(db.sqlite); return batch(statements); };
+    let sweep;
+    await worker.scheduled({}, { DB: db }, { waitUntil(promise) { sweep = promise; } });
+    await sweep;
+    assertReplacementIntact(db.sqlite);
+    assert.equal(db.sqlite.prepare("SELECT end FROM timesheets WHERE id = 42").get().end, null);
+  } finally { db.sqlite.close(); }
+});
+
+test("oversized streaming JSON returns 413 and cancels without reading the rest", async () => {
+  const db = database(() => {});
+  let cancelled = false;
+  let pulls = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      pulls += 1;
+      if (pulls > 6) return controller.close();
+      controller.enqueue(new Uint8Array(1024 * 1024));
+    },
+    cancel() { cancelled = true; },
+  });
+  try {
+    const result = await worker.fetch(new Request("https://time-api.example.com/api/timesheets/42", {
+      method: "PATCH", headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" }, body: stream, duplex: "half",
+    }), { DB: db });
+    assert.equal(result.status, 413);
+    assert.equal(cancelled, true);
+    assert.ok(pulls < 7);
+  } finally { db.sqlite.close(); }
 });

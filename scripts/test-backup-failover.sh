@@ -4,12 +4,15 @@ T=$(mktemp -d); VOL=$(mktemp -d /tmp/ttvol.XXXXXX)
 trap 'rm -rf "$T" "$VOL"' EXIT
 H="$T/home"; S="$T/stubs"; FB="$H/Backups/timetracker"; MARK="$T/exported"
 mkdir -p "$H" "$S"
+cp scripts/verify-d1-backup.py "$T/"
+BACKUP_SCHEMA="$PWD/migrations/0001_initial_schema.sql"
+export BACKUP_SCHEMA
 # Only the generated volume prefix is "external"; $T/home and $T/plain stay internal.
 sed "s#/Volumes/#$VOL/#g" scripts/backup-d1.sh > "$T/b.sh"
 [ -z "$(grep '/Volumes/' "$T/b.sh")" ]
 grep -qF "$VOL/" "$T/b.sh"
 printf '#!/bin/sh\nexit 0\n' > "$S/osascript"
-printf '#!/bin/sh\necho x >> "$MARK"\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && O=$2; shift; done\nif [ "${FAIL_EXPORT:-0}" = 1 ]; then exit 1; fi\nprintf "CREATE TABLE timesheets (id TEXT);\\n" > "$O"\n' > "$S/wrangler"
+printf '#!/bin/sh\necho x >> "$MARK"\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && O=$2; shift; done\nif [ "${FAIL_EXPORT:-0}" = 1 ]; then exit 1; fi\ncp "$BACKUP_SCHEMA" "$O"\n' > "$S/wrangler"
 for c in mkdir mktemp; do
   p=/bin/mkdir; [ $c = mktemp ] && p=/usr/bin/mktemp
   printf '#!/bin/sh\nfor a; do case "$a" in "${DENY_A:-@}"/*|"${DENY_B:-@}"/*) echo "$0: $a: Operation not permitted" >&2; exit 1;; esac; done\nexec %s "$@"\n' "$p" > "$S/$c"

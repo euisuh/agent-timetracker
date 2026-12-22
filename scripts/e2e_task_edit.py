@@ -63,19 +63,19 @@ def check_archived_edit(page):
     with page.expect_response(lambda response: response.request.method == "PATCH"):
         form.get_by_role("button", name="Save changes").click()
     expect(form.locator("input[name=description]")).to_have_value("archived edit fixture")
-    assert patches == [{"description": "archived description corrected"}] * 2
+    assert patches == [{"description": "archived description corrected"}]
     patches.clear()
     form.locator("select[name=activity]").select_option("3")
     with page.expect_response(lambda response: response.request.method == "PATCH"):
         form.get_by_role("button", name="Save changes").click()
     expect(form.locator("select[name=activity]")).to_have_value("2")
-    assert patches == [{"activity": 3}] * 2
+    assert patches == [{"activity": 3}]
     patches.clear()
     form.locator("select[name=project]").select_option("3")
     with page.expect_response(lambda response: response.request.method == "PATCH"):
         form.get_by_role("button", name="Save changes").click()
     expect(form.locator("select[name=project]")).to_have_value("4")
-    assert patches == [{"project": 3}] * 2
+    assert patches == [{"project": 3}]
     page.locator(".modal button.close").click()
     page.locator("[data-open-new]").click()
     assert page.locator("[data-new-form] select[name=project] option[value='4']").count() == 0
@@ -110,10 +110,10 @@ def check_edit_error(page):
     expect(form.locator("select[name=activity]")).to_have_value("3")
     expect(form.locator("select[name=project]")).to_have_value("4")
     expect(form.get_by_role("button", name="Save changes")).to_be_enabled()
-    assert patches == [{"activity": 3, "description": "draft remains after failure"}] * 2
+    assert patches == [{"activity": 3, "description": "draft remains after failure"}]
     form.get_by_role("button", name="Save changes").click()
     page.wait_for_load_state("networkidle")
-    assert len(patches) == 4
+    assert len(patches) == 2
 
 
 def check_pending_edit_refresh(page):
@@ -126,9 +126,9 @@ def check_pending_edit_refresh(page):
     page.evaluate("window.savedEditForm = document.querySelector('[data-edit-task-form]')")
     with page.expect_response(lambda response: response.url.endswith("/api/recommended-tasks")):
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    # The PATCHes stay held while the background GET batch completes.
+    # The PATCH stays held while the background GET batch completes.
     page.wait_for_timeout(100)
-    assert len(pending) == 2
+    assert len(pending) == 1
     assert page.evaluate("window.savedEditForm === document.querySelector('[data-edit-task-form]')")
     expect(form.get_by_role("button", name="Save changes")).to_be_disabled()
     expect(form.locator("input[name=description]")).to_have_value("pending draft survives refresh")
