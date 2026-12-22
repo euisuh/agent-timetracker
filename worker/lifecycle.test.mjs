@@ -132,3 +132,17 @@ test("only the latest closed segment can reopen", async () => {
   assert.equal(latest.status, 200);
   assert.equal(latest.body.end, null);
 });
+
+test("an end correction stops at the next segment without changing metadata on conflict", async () => {
+  const first = await entry({ begin: "2030-01-01T00:00:00Z" });
+  const patch = body => request(`/api/timesheets/${first.id}`, { method: "PATCH", headers: auth, body });
+  const paused = await patch({ end: "2030-01-01T01:00:00Z", end_reason: "paused" });
+  assert.equal(paused.status, 200);
+  const successor = await request("/api/timesheets", {
+    method: "POST", headers: auth, body: { resume_of: first.id, begin: "2030-01-01T02:00:00Z" },
+  });
+  assert.equal(successor.status, 200);
+  assert.equal((await patch({ end: "2030-01-01T02:00:00.001Z", description: "must roll back" })).status, 409);
+  assert.deepEqual((await request(`/api/timesheets/${first.id}`, { headers: auth })).body, paused.body);
+  assert.equal((await patch({ end: successor.body.begin })).status, 200);
+});

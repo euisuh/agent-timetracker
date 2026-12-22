@@ -125,12 +125,13 @@ class _Store:
                         raise _Unavailable("identity_mismatch")
                     item["timestamp"] = _time(record.get("timestamp"))
                     trace["usage"].append(item)
-                if kind == "event_msg" and isinstance(payload, dict) and payload.get("type") in {"task_started", "task_complete"}:
+                event = payload.get("type") if kind == "event_msg" and isinstance(payload, dict) else None
+                if isinstance(event, str) and event in {"task_started", "task_complete"}:
                     item = {key: payload.get(key) for key in ("turn_id", "root_turn_id")}
                     if any(not _identity(value) for value in item.values()):
                         raise _Unavailable("missing_turn_identity")
                     item["timestamp"] = _time(record.get("timestamp"))
-                    trace["starts" if payload["type"] == "task_started" else "ends"].append(item)
+                    trace["starts" if event == "task_started" else "ends"].append(item)
         except (ValueError, UnicodeError, RecursionError):
             raise _Unavailable("invalid_rollout") from None
         meta = trace["meta"]

@@ -98,6 +98,12 @@ def test_binding_uses_latest_task_started_instead_of_previous_usage(store):
     assert native_usage.create_binding("root", codex_home=home) == {"binding": binding(), "coverage_reason": None}
 
 
+def test_unrecognized_array_event_type_does_not_interrupt_trace(store):
+    home, add = store
+    add(lines=[metadata("root"), lifecycle("task_started"), lifecycle(["task_complete"]), response()])
+    assert collect(home)["request_count"] == 1
+
+
 def test_selected_child_old_creation_date_and_copied_parent_metadata(store):
     home, add = store
     add()

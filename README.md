@@ -81,6 +81,19 @@ coverage issues such as an incomplete child turn. Search by thread or lifecycle
 event. The browser reads the JSON locally. The export omits prompts, responses,
 paths, native IDs, and absolute timestamps.
 
+## Compare delegation strategies
+
+Run the offline benchmark on the bundled synthetic runs or on your own matched
+solo and delegated trials.
+
+```sh
+python3 backend/scripts/delegation_benchmark.py scripts/demo/delegation-runs.json
+```
+
+The report shows pass counts, median wall time and token use, and the median
+within-trial changes. Follow the [benchmark protocol](docs/DELEGATION_BENCHMARK.md)
+to collect comparable runs.
+
 ## Docs
 
 - [Case study](docs/case-study/README.md): problem, build, data, shutdown

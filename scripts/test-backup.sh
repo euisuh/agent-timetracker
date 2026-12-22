@@ -94,6 +94,37 @@ grep -q "Application Support/timetracker-backup/backup-d1.sh" "$PLIST_OUT"
 grep -q "<key>WorkingDirectory</key>" "$PLIST_OUT"
 ! grep -q "/Documents/" "$PLIST_OUT" || { echo 'plist references ~/Documents' >&2; exit 1; }
 
+JOB_RUNNER="$TEST_HOME/Library/Application Support/timetracker-backup"
+JOB_PLIST="$TEST_HOME/Library/LaunchAgents/com.example.timetracker-d1-backup.plist"
+mkdir -p "$JOB_RUNNER" "$(dirname "$JOB_PLIST")"
+touch "$JOB_RUNNER/keep" "$JOB_PLIST"
+for COMMAND in npm launchctl; do
+  printf '#!/bin/sh\nexit 0\n' > "$TEST_ROOT/$COMMAND"
+  chmod +x "$TEST_ROOT/$COMMAND"
+done
+install_job() {
+  HOME="$TEST_HOME" PATH="$TEST_ROOT:$PATH" RUNNER_DIR="$JOB_RUNNER" sh scripts/install-backup-job.sh "$@"
+}
+if install_job --uninstall; then exit 1; fi
+if install_job; then exit 1; fi
+if HOME="$TEST_HOME" PATH="$TEST_ROOT:$PATH" RUNNER_DIR="$DEST" sh scripts/install-backup-job.sh --uninstall; then exit 1; fi
+[ -f "$JOB_RUNNER/keep" ]
+[ -f "$JOB_PLIST" ]
+[ -f "$EXPORT" ]
+mv "$JOB_RUNNER" "$TEST_ROOT/unmarked"
+ln -s "$TEST_ROOT/unmarked" "$JOB_RUNNER"
+if install_job --uninstall; then exit 1; fi
+[ -L "$JOB_RUNNER" ]
+[ -f "$TEST_ROOT/unmarked/keep" ]
+rm "$JOB_RUNNER"
+install_job
+install_job
+install_job --uninstall
+install_job --uninstall
+[ ! -e "$JOB_RUNNER" ]
+[ ! -e "$JOB_PLIST" ]
+[ -f "$TEST_ROOT/unmarked/keep" ]
+
 cat > "$TEST_ROOT/date" <<'EOF'
 #!/bin/sh
 echo 20261014-120000

@@ -232,6 +232,55 @@ test("stale sweep skips IDs reused after selection", async () => {
   } finally { db.sqlite.close(); }
 });
 
+test("stale sweep compares same-day legacy timestamps by time", async t => {
+  const db = database(() => {});
+  t.after(() => db.sqlite.close());
+  t.mock.method(Date, "now", () => Date.parse("2026-01-01T04:00:00Z"));
+  db.sqlite.exec(`UPDATE timesheets SET begin = '2026-01-01 03:00:00', end = NULL WHERE id = 42;
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, description, begin)
+    VALUES (43, 2, 1, 1, 'stale', '2026-01-01 01:00:00');`);
+  let sweep;
+  await worker.scheduled({}, { DB: db }, { waitUntil(promise) { sweep = promise; } });
+  await sweep;
+  assert.deepEqual(db.sqlite.prepare("SELECT end FROM timesheets ORDER BY id").all().map(row => row.end), [
+    null, "2026-01-01T03:00:00.000Z",
+  ]);
+});
+
+test("listing includes only legacy starts within the requested time window", async t => {
+  const db = database(() => {});
+  t.after(() => db.sqlite.close());
+  db.sqlite.exec(`UPDATE timesheets SET begin = '2026-01-01 01:00:00' WHERE id = 42;
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, description, begin)
+    VALUES (43, 2, 1, 1, 'late', '2026-01-01 02:00:00');`);
+  const result = await worker.fetch(new Request(
+    "https://time-api.example.com/api/timesheets?begin=2026-01-01T01:00:00Z&end=2026-01-01T01:30:00Z",
+    { headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" } },
+  ), { DB: db });
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).map(row => row.id), [42]);
+});
+
+test("extending a segment checks a concurrent legacy successor before writing any edits", async t => {
+  const db = database(() => {});
+  t.after(() => db.sqlite.close());
+  const batch = db.batch.bind(db);
+  db.batch = statements => {
+    db.batch = batch;
+    db.sqlite.exec(`INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin)
+      VALUES (43, 2, 1, 1, 42, 'successor', '2026-01-01 02:00:00');`);
+    return batch(statements);
+  };
+  const original = db.sqlite.prepare("SELECT * FROM timesheets WHERE id = 42").get();
+  const rejected = await mutation(db, "PATCH", {
+    end: "2026-01-01T02:00:00.001Z", description: "must roll back", tokens_by_agent: { alice: { input: 99 } },
+  });
+  assert.equal(rejected.status, 409);
+  assert.deepEqual(db.sqlite.prepare("SELECT * FROM timesheets WHERE id = 42").get(), original);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS total FROM timesheet_tokens").get().total, 0);
+  assert.equal((await mutation(db, "PATCH", { end: "2026-01-01T02:00:00Z" })).status, 200);
+});
+
 test("oversized streaming JSON returns 413 and cancels without reading the rest", async () => {
   const db = database(() => {});
   let cancelled = false;

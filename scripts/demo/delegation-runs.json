@@ -1,0 +1,6 @@
+[
+  {"task": "parser", "trial": 1, "strategy": "solo", "passed": true, "elapsed_ms": 120000, "tokens": 8000},
+  {"task": "parser", "trial": 1, "strategy": "delegated", "passed": true, "elapsed_ms": 80000, "tokens": 12500},
+  {"task": "report", "trial": 1, "strategy": "solo", "passed": false, "elapsed_ms": 90000, "tokens": 6500},
+  {"task": "report", "trial": 1, "strategy": "delegated", "passed": true, "elapsed_ms": 75000, "tokens": 9000}
+]

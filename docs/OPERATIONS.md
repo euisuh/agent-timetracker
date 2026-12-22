@@ -64,6 +64,12 @@ launchd job with `scripts/install-backup-job.sh` to deploy the updated verifier 
 its locked Wrangler dependencies. Apply pending migrations before running the
 updated scheduled job. Keep the pre-migration export separately.
 
+Install and uninstall use the dedicated
+`~/Library/Application Support/timetracker-backup` directory. Uninstall
+requires the ownership marker written by the installer. To upgrade an older
+unmarked installation, move its runner directory aside before reinstalling
+and keep the old copy until the new job has passed a backup check.
+
 Verify a particular export or check the newest backup at the intended destination.
 
 ```sh

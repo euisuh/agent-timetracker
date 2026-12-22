@@ -218,8 +218,8 @@ async function sweepStaleEntries(db, env, userId) {
   const hours = staleHours(env);
   const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
   const clause = userId == null ? "" : " AND user_id = ?";
-  const rows = await all(db, `SELECT id, user_id, begin FROM timesheets WHERE end IS NULL AND begin < ?${clause}`, cutoff, ...(userId == null ? [] : [userId]));
-  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND begin < ? AND end IS NULL", new Date(Date.parse(outputDate(row.begin)) + hours * 3_600_000).toISOString(), row.id, row.user_id, row.begin, cutoff));
+  const rows = await all(db, `SELECT id, user_id, begin FROM timesheets WHERE end IS NULL AND julianday(begin) < julianday(?)${clause}`, cutoff, ...(userId == null ? [] : [userId]));
+  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND julianday(begin) < julianday(?) AND end IS NULL", new Date(Date.parse(outputDate(row.begin)) + hours * 3_600_000).toISOString(), row.id, row.user_id, row.begin, cutoff));
   let closed = 0;
   for (let offset = 0; offset < updates.length; offset += 1000) {
     const results = await db.batch(updates.slice(offset, offset + 1000));
@@ -321,7 +321,7 @@ async function listedTimesheets(url, db, env, user) {
   for (const [name, operator] of [["begin", ">="], ["end", "<="]]) {
     const value = url.searchParams.get(name);
     if (value != null) {
-      conditions.push(`t.begin ${operator} ?`);
+      conditions.push(`julianday(t.begin) ${operator} julianday(?)`);
       values.push(iso(value));
     }
   }
@@ -422,15 +422,18 @@ function validateTokenMap(value, label) {
   }
 }
 
-async function mutateTimesheet(db, entry, statements, reopen = false) {
+async function mutateTimesheet(db, entry, statements, end) {
   let condition = "target.id = ? AND target.user_id = ? AND target.begin = ? AND COALESCE(target.task_id, target.id) = ?";
   const values = [entry.id, entry.user_id, entry.stored_begin, entry.task_id ?? entry.id];
-  if (reopen) {
+  if (end !== undefined) {
+    const successor = "(julianday(segment.begin), segment.id) > (julianday(target.begin), target.id)";
+    const overlap = end === null ? `segment.end IS NULL OR ${successor}` : `(${successor}) AND julianday(segment.begin) < julianday(?)`;
+    if (end !== null) values.push(end);
     condition += ` AND NOT EXISTS (
       SELECT 1 FROM timesheets AS segment
       WHERE segment.user_id = target.user_id AND COALESCE(segment.task_id, segment.id) = COALESCE(target.task_id, target.id)
         AND segment.id != target.id
-        AND (segment.end IS NULL OR (julianday(segment.begin), segment.id) > (julianday(target.begin), target.id))
+        AND (${overlap})
     )`;
   }
   const identity = `SELECT 1 FROM timesheets AS target WHERE ${condition}`;
@@ -568,8 +571,8 @@ async function patchTimesheet(request, db, env, user, entryId) {
       statements.push(query(db, `INSERT INTO timesheet_tokens (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")}) ON CONFLICT(timesheet_id, user_id) ${conflict}`, entryId, agent.id, ...keys.map(key => values[key]), values.counter_format ?? null));
     }
   }
-  if ("end" in payload) {
-    const end = payload.end === null ? null : iso(payload.end, "Invalid end datetime");
+  const end = "end" in payload && payload.end !== null ? iso(payload.end, "Invalid end datetime") : payload.end;
+  if (end !== undefined) {
     if (end !== null && Date.parse(end) < Date.parse(entry.begin)) fail(400, "end must not precede begin");
     statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ?, auto_closed = 0 WHERE id = ?", end, end === null ? null : payload.end_reason ?? "done", entryId));
   } else if (entry.end === null && ("end_reason" in payload || closesRunning)) {
@@ -589,7 +592,7 @@ async function patchTimesheet(request, db, env, user, entryId) {
     statements.push(query(db, `UPDATE timesheets SET ${totals.join(", ")} WHERE id = ?`, entryId));
   }
   try {
-    if (statements.length) await mutateTimesheet(db, entry, statements, payload.end === null);
+    if (statements.length) await mutateTimesheet(db, entry, statements, end);
   } catch (error) {
     if ("tokens_by_agent" in payload && error instanceof Error && error.message.includes("integer overflow")) {
       fail(400, "Total tokens per counter exceed the safe integer limit");

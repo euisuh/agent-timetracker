@@ -12,7 +12,8 @@
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-RUNNER="${RUNNER_DIR:-$HOME/Library/Application Support/timetracker-backup}"
+DEFAULT_RUNNER="$HOME/Library/Application Support/timetracker-backup"
+RUNNER="${RUNNER_DIR:-$DEFAULT_RUNNER}"
 LABEL=com.example.timetracker-d1-backup
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOGS="$HOME/Library/Logs"
@@ -57,9 +58,28 @@ EOF
 
 unload() { launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; }
 
+refuse_runner() { echo "Refusing unsafe or unmarked backup runner: $RUNNER" >&2; exit 1; }
+
+validate_runner() {
+  [ "$RUNNER" = "$DEFAULT_RUNNER" ] && [ ! -L "$RUNNER" ] || refuse_runner
+  support=$(cd "$HOME" && pwd -P)/Library/'Application Support'
+  [ ! -L "$HOME/Library" ] && [ ! -L "$(dirname "$RUNNER")" ] || refuse_runner
+  if [ -d "$(dirname "$RUNNER")" ]; then
+    [ "$(cd "$(dirname "$RUNNER")" && pwd -P)" = "$support" ] || refuse_runner
+  fi
+}
+
+require_marker() {
+  [ -f "$MARKER" ] && [ ! -L "$MARKER" ] &&
+    [ "$(cat "$MARKER")" = "$LABEL:$(cd "$RUNNER" && pwd -P)" ] || refuse_runner
+}
+
+MARKER="$RUNNER/.timetracker-backup-runner"
 case "${1:-}" in
   --print-plist) print_plist; exit 0 ;;
   --uninstall)
+    validate_runner
+    if [ -e "$RUNNER" ]; then require_marker; fi
     unload
     rm -f "$PLIST"
     rm -rf "$RUNNER"
@@ -69,10 +89,16 @@ case "${1:-}" in
   *) echo "usage: $0 [--print-plist|--uninstall]" >&2; exit 2 ;;
 esac
 
+validate_runner
+if [ -e "$RUNNER" ]; then require_marker; fi
 database_id=$(sed -n 's/.*"database_id": *"\([^"]*\)".*/\1/p' "$REPO/wrangler.jsonc" | head -1)
 [ -n "$database_id" ] || { echo "could not read database_id" >&2; exit 1; }
 
-mkdir -p "$RUNNER" "$LOGS" "$(dirname "$PLIST")"
+mkdir -p "$(dirname "$RUNNER")" "$LOGS" "$(dirname "$PLIST")"
+if [ ! -e "$RUNNER" ]; then
+  mkdir "$RUNNER"
+  printf '%s\n' "$LABEL:$(cd "$RUNNER" && pwd -P)" > "$MARKER"
+fi
 cp "$REPO/scripts/backup-d1.sh" "$REPO/scripts/verify-d1-backup.py" "$RUNNER/"
 mkdir -p "$RUNNER/migrations"
 cp "$REPO"/migrations/*.sql "$RUNNER/migrations/"
