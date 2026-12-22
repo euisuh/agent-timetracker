@@ -115,6 +115,10 @@ const activeProjects = () => state.projects.filter(p => !p.archived);
 const activityOptions = selected => state.activities.map(a => `<option value="${a.id}"${a.id === selected || selected == null && a.name === 'Assigned Task' ? ' selected' : ''}>${escapeHtml(a.name)}</option>`).join('');
 const purposeOptions = selected => `<option value="">Unclassified</option>${purposeChoices.map(([value, label]) => `<option value="${value}"${value === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('')}`;
 const stableId = task => task.key;
+const entryIdentity = entry => `${entry.user_id}:${entry.task_id ?? entry.id}:${entry.begin}`;
+const taskMutationPath = entry => `/api/timesheets/${entry.id}?${new URLSearchParams({
+  task: String(entry.task_id ?? entry.id), owner: String(entry.user_id), begin: entry.begin,
+})}`;
 const status = task => task.currentStatus ?? taskStatus(task);
 const isAdminTask = task => user(task.user_id).username === 'admin';
 const escapeHtml = value => String(value ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
@@ -357,9 +361,10 @@ function activityGrid(dayMap, weeks, gridLabel, gridKey) {
   </div>`;
 }
 function renderActivityPage() {
-  const weeks = activityGridWeeks();
+  const now = Date.now();
+  const weeks = activityGridWeeks(new Date(now));
   const grids = [{ label: 'Total', userId: null }, ...state.users.map(u => ({ label: u.label, userId: u.id }))];
-  return grids.map(g => `<section class="card activity-card"><h2>${escapeHtml(g.label)}</h2>${activityGrid(groupByDay(state.entries, g.userId), weeks, g.label, g.userId ?? 'all')}</section>`).join('');
+  return grids.map(g => `<section class="card activity-card"><h2>${escapeHtml(g.label)}</h2>${activityGrid(groupByDay(state.entries, g.userId, now, weeks[0][0].getTime()), weeks, g.label, g.userId ?? 'all')}</section>`).join('');
 }
 function agentsSummary() {
   return agentActivity(state.entries, state.users.filter(u => u.username !== 'admin').map(u => u.id));
@@ -695,8 +700,10 @@ async function mutate(task, action) {
   render();
   try {
     if (!isAdminTask(task)) return;
-    if ((action === 'resume' || action === 'reopen') && !task.isRunning) await api('/api/timesheets', { method: 'POST', body: JSON.stringify({ resume_of: task.segments.at(-1).id }) });
-    else await api(`/api/timesheets/${task.segments.at(-1).id}`, { method: 'PATCH', body: JSON.stringify({ end_reason: action === 'pause' ? 'paused' : 'done' }) });
+    const segment = task.segments.at(-1);
+    const identity = entryIdentity(segment);
+    if ((action === 'resume' || action === 'reopen') && !task.isRunning) await api('/api/timesheets', { method: 'POST', body: JSON.stringify({ resume_of: segment.id, identity }) });
+    else await api(`/api/timesheets/${segment.id}`, { method: 'PATCH', body: JSON.stringify({ end_reason: action === 'pause' ? 'paused' : 'done', identity }) });
     if (action === 'reopen') state.modal = null;
     await load();
   } catch (error) { state.error = error.message; }
@@ -776,7 +783,7 @@ function bind(tasks) {
     if (!task || !confirm('Delete this task? This removes all its logged time and cannot be undone.')) return;
     state.pending.add(id); render();
     try {
-      await Promise.all(task.segments.map(seg => api(`/api/timesheets/${seg.id}`, { method: 'DELETE' })));
+      await api(taskMutationPath(task.segments.at(-1)), { method: 'DELETE' });
       state.modal = null;
       await load();
     } catch (error) { state.error = error.message; }
@@ -895,10 +902,9 @@ function bind(tasks) {
       const repo = /** @type {string} */ (data.get('repo')).trim() || null;
       if (repo !== (task.segments.at(-1).repo ?? null)) body.repo = repo;
       const purpose = data.get('purpose') || null;
-      const purposeChanged = purpose !== (task.segments.at(-1).purpose ?? null);
-      if (!Object.keys(body).length && !purposeChanged) return;
-      if (Object.keys(body).length) await Promise.all(task.segments.map(seg => api(`/api/timesheets/${seg.id}`, { method: 'PATCH', body: JSON.stringify(body) })));
-      if (purposeChanged) await api(`/api/timesheets/${task.segments.at(-1).id}`, { method: 'PATCH', body: JSON.stringify({ purpose }) });
+      if (purpose !== (task.segments.at(-1).purpose ?? null)) body.purpose = purpose;
+      if (!Object.keys(body).length) return;
+      await api(taskMutationPath(task.segments.at(-1)), { method: 'PATCH', body: JSON.stringify(body) });
       state.pending.delete('modal-form');
       skipDraft = true;
       await load();

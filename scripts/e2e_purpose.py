@@ -2,6 +2,8 @@
 """Purpose controls, exports and responsive layouts using isolated fixture data."""
 from pathlib import Path
 
+from urllib.parse import urlsplit
+
 from playwright.sync_api import expect, sync_playwright
 
 import e2e_dashboard as dashboard
@@ -25,7 +27,7 @@ def check_task_and_favorite(page):
 
     def patch(route):
         body = route.request.post_data_json
-        patches.append((route.request.url.rsplit("/", 1)[-1], body))
+        patches.append((urlsplit(route.request.url).path.rsplit("/", 1)[-1], body))
         for row in rows:
             if row["task_id"] == 101 and "purpose" in body:
                 row["purpose"] = body["purpose"]

@@ -98,6 +98,12 @@ def test_binding_uses_latest_task_started_instead_of_previous_usage(store):
     assert native_usage.create_binding("root", codex_home=home) == {"binding": binding(), "coverage_reason": None}
 
 
+def test_unrecognized_array_event_type_does_not_interrupt_trace(store):
+    home, add = store
+    add(lines=[metadata("root"), lifecycle("task_started"), lifecycle(["task_complete"]), response()])
+    assert collect(home)["request_count"] == 1
+
+
 def test_selected_child_old_creation_date_and_copied_parent_metadata(store):
     home, add = store
     add()
@@ -568,3 +574,26 @@ def test_inherited_rows_without_matching_fork_marker_are_rejected(versioned, for
         lifecycle("task_started", turn="child-turn"), response("child", "child-response", turn="child-turn"),
         lifecycle("task_complete", turn="child-turn", at="2026-10-14T10:31:00Z")])
     assert_unavailable(collect(home, binding("root", "child")), "identity_mismatch")
+
+
+def test_observability_imports_delegation_without_printing_log_identities(store):
+    home, add = store
+    add()
+    add("child", parent="root", lines=[metadata("child", "root"),
+        lifecycle("task_started", turn="child-turn"), response("child", "child-response", turn="child-turn"),
+        lifecycle("task_complete", turn="child-turn", at="2026-10-14T10:31:00Z")])
+
+    report = native_usage.observe_turn("root", END, codex_home=home)
+
+    assert report["threads"] == [{"thread": 1, "parent": None}, {"thread": 2, "parent": 1}]
+    assert report["request_count"] == 2
+    assert report["counters"]["input"] == 60
+    assert report["coverage_reason"] is None
+    assert not any(private in json.dumps(report) for private in ("root", "child", str(home)))
+    assert native_usage.observe_turn("missing", END, codex_home=home)["coverage_reason"]
+    timeline = native_usage.observe_turn("root", END, codex_home=home, timeline=True)
+    assert timeline == {**report, "events": [
+        {"thread": 1, "event": "Started", "elapsed_ms": 0},
+        {"thread": 2, "event": "Started", "elapsed_ms": 0},
+        {"thread": 2, "event": "Completed", "elapsed_ms": 1_920_000},
+    ]}

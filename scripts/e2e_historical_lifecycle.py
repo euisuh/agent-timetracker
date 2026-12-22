@@ -2,6 +2,8 @@
 """Historical durations retain current owner-scoped lifecycle and targets."""
 from pathlib import Path
 
+from urllib.parse import urlsplit
+
 from playwright.sync_api import expect, sync_playwright
 
 import e2e_dashboard as dashboard
@@ -17,7 +19,7 @@ def check_completed_resume(page):
     page.route("**/api/timesheets", lambda route: route.fulfill(json=rows))
     mutations = []
     def patch(route):
-        mutations.append((route.request.url.rsplit('/', 1)[-1], route.request.post_data_json))
+        mutations.append((urlsplit(route.request.url).path.rsplit('/', 1)[-1], route.request.post_data_json))
         for row in rows:
             if row['user_id'] == 1 and (row['task_id'] or row['id']) == 101:
                 row['purpose'] = route.request.post_data_json['purpose']
@@ -62,7 +64,8 @@ def check_current_paused_target(page):
     expect(row.locator(".trow-dur")).to_have_text("2h 30m")
     row.get_by_role("button", name="Resume", exact=True).click()
     expect(page.locator(".live .trow[data-task-key='1:101'] [data-action=resume]")).to_be_enabled()
-    assert posts == [{"resume_of": 102}]
+    source = next(row for row in rows if row["id"] == 102)
+    assert posts == [{"resume_of": 102, "identity": f"{source['user_id']}:{source['task_id']}:{source['begin']}"}]
 
 
 def main():

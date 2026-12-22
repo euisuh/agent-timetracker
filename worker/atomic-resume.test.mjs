@@ -50,7 +50,7 @@ function database(interleave) {
 
 const resume = (DB, username = "alice") => worker.fetch(new Request("https://time-api.example.com/api/timesheets", {
   method: "POST", headers: { "X-AUTH-USER": username, "X-AUTH-TOKEN": "test-token", "content-type": "application/json" },
-  body: JSON.stringify({ resume_of: 42 }),
+  body: JSON.stringify({ resume_of: 42, identity: "2:42:2026-01-01T00:00:00.000Z" }),
 }), { DB });
 
 function attribution(db) {
@@ -136,5 +136,17 @@ test("a source deleted immediately before insertion retains not-found semantics"
   try {
     assert.equal((await resume(db)).status, 404);
     assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS total FROM timesheets").get().total, 0);
+  } finally { db.sqlite.close(); }
+});
+
+test("a resume starting before a metadata edit copies the committed task metadata", async () => {
+  const db = database(sqlite => {
+    sqlite.exec("UPDATE timesheets SET description = 'edited', repo = 'current', purpose = 'support' WHERE id = 42");
+  });
+  try {
+    const result = await resume(db);
+    assert.equal(result.status, 200);
+    const { description, repo, purpose } = await result.json();
+    assert.deepEqual([description, repo, purpose], ["edited", "current", "support"]);
   } finally { db.sqlite.close(); }
 });

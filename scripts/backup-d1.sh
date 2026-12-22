@@ -45,13 +45,25 @@ if ! prepare_attempt; then
 fi
 OUT="$ATTEMPT/export.sql"
 
+COUNTS_SQL='SELECT (SELECT count(*) FROM activities) AS activities,
+  (SELECT count(*) FROM customers) AS customers, (SELECT count(*) FROM projects) AS projects,
+  (SELECT count(*) FROM recommended_tasks) AS recommended_tasks,
+  (SELECT count(*) FROM timesheet_tokens) AS timesheet_tokens, (SELECT count(*) FROM timesheets) AS timesheets,
+  (SELECT count(*) FROM users) AS users, (SELECT count(*) FROM timesheet_id_sequence) AS timesheet_id_sequence,
+  (SELECT last_id FROM timesheet_id_sequence WHERE singleton = 1) AS last_id'
+source_counts() {
+  "$WRANGLER" d1 execute timetracker --remote --json --command "$COUNTS_SQL" > "$1"
+}
+source_counts "$ATTEMPT/before.json" || fail "could not query source counts"
+
 if ! "$WRANGLER" d1 export timetracker --remote --output "$OUT"; then
   fail "export failed"
 fi
 
 [ -s "$OUT" ] || fail "export is empty"
-if ! grep -q 'CREATE TABLE timesheets' "$OUT"; then
-  fail "export does not contain timesheets"
+source_counts "$ATTEMPT/after.json" || fail "could not recheck source counts"
+if ! python3 "$HERE/verify-d1-backup.py" "$OUT" --counts "$ATTEMPT/before.json" "$ATTEMPT/after.json"; then
+  fail "export failed restore verification"
 fi
 
 FINAL="$DEST/timetracker-$(date +%Y%m%d-%H%M%S)-${ATTEMPT##*.}.sql"

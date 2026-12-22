@@ -3,6 +3,9 @@ set -eu
 
 TEST_ROOT=$(mktemp -d)
 export TEST_ROOT
+BACKUP_SCHEMA="$TEST_ROOT/schema.sql"
+cat migrations/*.sql > "$BACKUP_SCHEMA"
+export BACKUP_SCHEMA
 trap 'rm -rf "$TEST_ROOT"' EXIT
 FAKE_WRANGLER="$TEST_ROOT/wrangler"
 TEST_HOME="$TEST_ROOT/home"
@@ -12,6 +15,11 @@ mkdir -p "$TEST_HOME"
 cat > "$FAKE_WRANGLER" <<'EOF'
 #!/bin/sh
 set -eu
+if [ "$2" = execute ]; then
+  if [ "${COUNT_ERROR:-0}" = 1 ]; then exit 1; fi
+  printf '[{"success":true,"results":[{"activities":8,"customers":1,"projects":4,"recommended_tasks":0,"timesheet_tokens":0,"timesheets":%s,"users":0,"timesheet_id_sequence":1,"last_id":0}]}]\n' "${SOURCE_TIMESHEETS:-0}"
+  exit 0
+fi
 OUT=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -26,10 +34,18 @@ if [ "${EMPTY_EXPORT:-0}" = 1 ]; then
 elif [ "${FAIL_EXPORT:-0}" = 1 ]; then
   printf 'partial export\n' > "$OUT"
   exit 1
+elif [ "${OLD_SCHEMA:-0}" = 1 ]; then
+  cp migrations/0001_initial_schema.sql "$OUT"
 elif [ "${NO_TABLE:-0}" = 1 ]; then
   printf 'CREATE TABLE other (id TEXT);\n' > "$OUT"
 else
-  printf 'CREATE TABLE timesheets (id TEXT);\n-- %s\n' "${TAG:-default}" > "$OUT"
+  cp "$BACKUP_SCHEMA" "$OUT"
+  if [ "${TRUNCATED_EXPORT:-0}" = 1 ]; then
+    printf 'INSERT INTO timesheets VALUES (1,' >> "$OUT"
+  elif [ "${BAD_REFERENCE:-0}" = 1 ]; then
+    printf "INSERT INTO projects (id, name, customer_id) VALUES (1, 'orphan', 99);\n" >> "$OUT"
+  fi
+  printf '\n-- %s\n' "${TAG:-default}" >> "$OUT"
 fi
 sleep "${SLEEP_N:-0}"
 EOF
@@ -44,6 +60,15 @@ EXPORT=$(find "$DEST" -name 'timetracker-*.sql' -type f)
 [ -n "$EXPORT" ]
 grep -q 'CREATE TABLE timesheets' "$EXPORT"
 
+sed 's/CREATE TABLE timesheet_id_sequence/CREATE TABLE "timesheet_id_sequence"/' "$EXPORT" > "$TEST_ROOT/quoted.sql"
+python3 scripts/verify-d1-backup.py "$TEST_ROOT/quoted.sql"
+sed 's/ CHECK (last_id >= 0)//' "$EXPORT" > "$TEST_ROOT/missing-check.sql"
+if python3 scripts/verify-d1-backup.py "$TEST_ROOT/missing-check.sql" > "$TEST_ROOT/schema-error" 2>&1; then exit 1; fi
+grep -q 'unexpected schema for timesheet_id_sequence' "$TEST_ROOT/schema-error"
+sed 's/CREATE INDEX timesheets_begin ON timesheets(begin)/CREATE INDEX timesheets_begin ON timesheets(end)/' "$EXPORT" > "$TEST_ROOT/wrong-index.sql"
+if python3 scripts/verify-d1-backup.py "$TEST_ROOT/wrong-index.sql" > "$TEST_ROOT/schema-error" 2>&1; then exit 1; fi
+grep -q 'unexpected schema for timesheets' "$TEST_ROOT/schema-error"
+
 if PATH="$TEST_ROOT:$PATH" WRANGLER="$FAKE_WRANGLER" EMPTY_EXPORT=1 sh scripts/backup-d1.sh "$DEST"; then
   echo 'empty export unexpectedly succeeded' >&2
   exit 1
@@ -54,7 +79,8 @@ fi
 # A wrangler installed next to the script (the launchd runner layout) is used without WRANGLER set.
 RUNNER_TEST="$TEST_ROOT/runner"
 mkdir -p "$RUNNER_TEST/node_modules/.bin"
-cp scripts/backup-d1.sh "$RUNNER_TEST/backup-d1.sh"
+cp scripts/backup-d1.sh scripts/verify-d1-backup.py "$RUNNER_TEST/"
+cp -R migrations "$RUNNER_TEST/"
 cp "$FAKE_WRANGLER" "$RUNNER_TEST/node_modules/.bin/wrangler"
 RUNNER_DEST="$TEST_ROOT/runner-backups"
 PATH="$TEST_ROOT:$PATH" sh "$RUNNER_TEST/backup-d1.sh" "$RUNNER_DEST" >/dev/null 2>&1
@@ -67,6 +93,37 @@ plutil -lint "$PLIST_OUT" >/dev/null
 grep -q "Application Support/timetracker-backup/backup-d1.sh" "$PLIST_OUT"
 grep -q "<key>WorkingDirectory</key>" "$PLIST_OUT"
 ! grep -q "/Documents/" "$PLIST_OUT" || { echo 'plist references ~/Documents' >&2; exit 1; }
+
+JOB_RUNNER="$TEST_HOME/Library/Application Support/timetracker-backup"
+JOB_PLIST="$TEST_HOME/Library/LaunchAgents/com.example.timetracker-d1-backup.plist"
+mkdir -p "$JOB_RUNNER" "$(dirname "$JOB_PLIST")"
+touch "$JOB_RUNNER/keep" "$JOB_PLIST"
+for COMMAND in npm launchctl; do
+  printf '#!/bin/sh\nexit 0\n' > "$TEST_ROOT/$COMMAND"
+  chmod +x "$TEST_ROOT/$COMMAND"
+done
+install_job() {
+  HOME="$TEST_HOME" PATH="$TEST_ROOT:$PATH" RUNNER_DIR="$JOB_RUNNER" sh scripts/install-backup-job.sh "$@"
+}
+if install_job --uninstall; then exit 1; fi
+if install_job; then exit 1; fi
+if HOME="$TEST_HOME" PATH="$TEST_ROOT:$PATH" RUNNER_DIR="$DEST" sh scripts/install-backup-job.sh --uninstall; then exit 1; fi
+[ -f "$JOB_RUNNER/keep" ]
+[ -f "$JOB_PLIST" ]
+[ -f "$EXPORT" ]
+mv "$JOB_RUNNER" "$TEST_ROOT/unmarked"
+ln -s "$TEST_ROOT/unmarked" "$JOB_RUNNER"
+if install_job --uninstall; then exit 1; fi
+[ -L "$JOB_RUNNER" ]
+[ -f "$TEST_ROOT/unmarked/keep" ]
+rm "$JOB_RUNNER"
+install_job
+install_job
+install_job --uninstall
+install_job --uninstall
+[ ! -e "$JOB_RUNNER" ]
+[ ! -e "$JOB_PLIST" ]
+[ -f "$TEST_ROOT/unmarked/keep" ]
 
 cat > "$TEST_ROOT/date" <<'EOF'
 #!/bin/sh
@@ -122,7 +179,13 @@ printf 'unrelated' > "$COLLISION_DEST/unrelated.txt"
 OLD="$COLLISION_DEST/timetracker-old.sql"
 printf 'CREATE TABLE timesheets (id TEXT);\n' > "$OLD"
 touch -t 202001010000 "$OLD"
-if FAIL_EXPORT=1 sh scripts/backup-d1.sh "$COLLISION_DEST" >/dev/null 2>&1; then exit 1; fi
+for MODE in FAIL_EXPORT TRUNCATED_EXPORT BAD_REFERENCE OLD_SCHEMA SOURCE_TIMESHEETS COUNT_ERROR; do
+  if env "$MODE=1" sh scripts/backup-d1.sh "$COLLISION_DEST" >/dev/null 2>&1; then exit 1; fi
+  [ -f "$OLD" ]
+done
+python3 scripts/verify-d1-backup.py "$COLLISION_DEST" --max-age-hours 1 | grep -q 'timesheets=0'
+if python3 scripts/verify-d1-backup.py "$OLD" --max-age-hours 1 >"$TEST_ROOT/stale" 2>&1; then exit 1; fi
+grep -q 'limit 1h' "$TEST_ROOT/stale"
 [ -f "$OLD" ]
 [ "$(cat "$COLLISION_DEST/.attempt.other/x")" = foreign ]
 [ "$(cat "$COLLISION_DEST/unrelated.txt")" = unrelated ]

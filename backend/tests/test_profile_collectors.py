@@ -51,7 +51,7 @@ def test_cli_detection_and_repo_capture_share_effective_work_dir(monkeypatch, ca
 
     def request(method, path, profile, body=None):
         if method == "GET":
-            return {"begin": "2026-10-13T00:00:00Z"}
+            return {"id": 7, "user_id": 2, "begin": "2026-10-13T00:00:00Z"}
         patches.append((method, path, profile, body))
 
     def collect(work_dir, begin, until):
@@ -70,6 +70,7 @@ def test_cli_detection_and_repo_capture_share_effective_work_dir(monkeypatch, ca
     assert timetracker_log.main(argv) == 0
     assert detected == captured == [explicit_dir or "/env-work"]
     assert patches == [("PATCH", "/api/timesheets/7", "model", {
+        "identity": "2:7:2026-10-13T00:00:00Z",
         "end_reason": "done" if command == "end" else "paused",
         "tokens_by_agent": {"agent-codex": {"input": 9}}, "repo": "work-repo",
     })]
@@ -82,10 +83,10 @@ def test_manual_tokens_end_captures_env_repo_without_detection(monkeypatch):
     monkeypatch.setattr(timetracker_log, "_auto_detect_tokens", lambda *args: pytest.fail("Manual tokens bypass detection"))
     monkeypatch.setattr(timetracker_log, "_repo_name", lambda work_dir: "env-repo" if work_dir == "/env-work" else None)
     patches = []
-    monkeypatch.setattr(timetracker_log, "_request", lambda method, path, profile, body=None: patches.append(body))
+    monkeypatch.setattr(timetracker_log, "_request", lambda method, path, profile, body=None: {"id": 7, "user_id": 2, "begin": "2026-10-13T00:00:00Z"} if method == "GET" else patches.append(body))
 
     assert timetracker_log.main(["end", "model", "7", "--tokens-json", '{"input": 3}']) == 0
-    assert patches == [{"end_reason": "done", "tokens": {"input": 3}, "repo": "env-repo"}]
+    assert patches == [{"identity": "2:7:2026-10-13T00:00:00Z", "end_reason": "done", "tokens": {"input": 3}, "repo": "env-repo"}]
 
 
 @pytest.mark.parametrize("finish", [timetracker_log.end_task, timetracker_log.pause_task])
@@ -93,7 +94,7 @@ def test_absent_work_dir_keeps_finish_payload_unchanged(monkeypatch, finish):
     monkeypatch.delenv("TIMETRACKER_WORK_DIR", raising=False)
     monkeypatch.setattr(timetracker_log, "_repo_name", lambda *args: pytest.fail("No implicit cwd repo capture"))
     patches = []
-    monkeypatch.setattr(timetracker_log, "_request", lambda method, path, profile, body=None: patches.append(body))
+    monkeypatch.setattr(timetracker_log, "_request", lambda method, path, profile, body=None: {"id": 7, "user_id": 2, "begin": "2026-10-13T00:00:00Z"} if method == "GET" else patches.append(body))
 
     finish("model", 7)
-    assert patches == [{"end_reason": "done" if finish is timetracker_log.end_task else "paused"}]
+    assert patches == [{"identity": "2:7:2026-10-13T00:00:00Z", "end_reason": "done" if finish is timetracker_log.end_task else "paused"}]

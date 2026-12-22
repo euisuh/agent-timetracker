@@ -2,6 +2,8 @@
 """Owner-safe grouping, legacy task links, edits and elapsed attribution."""
 from pathlib import Path
 
+from urllib.parse import parse_qs, urlsplit
+
 from playwright.sync_api import expect, sync_playwright
 
 import e2e_dashboard as dashboard
@@ -27,19 +29,20 @@ def fixture(page):
     page.route("**/api/timesheets", lambda route: route.fulfill(json=rows))
 
     def mutate(route):
-        entry_id = int(route.request.url.rsplit("/", 1)[-1])
+        url = urlsplit(route.request.url)
+        entry_id = int(url.path.rsplit("/", 1)[-1])
         body = route.request.post_data_json
         mutations.append((route.request.method, entry_id, body))
+        selected = next(row for row in rows if row["id"] == entry_id)
+        owner, task = selected["user_id"], selected["task_id"] or entry_id
+        assert parse_qs(url.query) == {"owner": [str(owner)], "task": [str(task)], "begin": [selected["begin"]]}
+        segments = [row for row in rows if row["user_id"] == owner and (row["task_id"] or row["id"]) == task]
         if route.request.method == "DELETE":
-            rows[:] = [row for row in rows if row["id"] != entry_id]
+            rows[:] = [row for row in rows if row not in segments]
             route.fulfill(status=204)
             return
-        selected = next(row for row in rows if row["id"] == entry_id)
-        for row in rows:
-            if "purpose" in body and row["user_id"] == selected["user_id"] and (row["task_id"] or row["id"]) == (selected["task_id"] or selected["id"]):
-                row["purpose"] = body["purpose"]
-            if row["id"] == entry_id and "description" in body:
-                row["description"] = body["description"]
+        for row in segments:
+            row.update(body)
         route.fulfill(json={})
 
     page.route("**/api/timesheets/*", mutate)

@@ -48,9 +48,9 @@ function database(interleave) {
   };
 }
 
-const resume = DB => worker.fetch(new Request("https://time-api.example.com/api/timesheets", {
+const resume = (DB, payload = {}) => worker.fetch(new Request("https://time-api.example.com/api/timesheets", {
   method: "POST", headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" },
-  body: JSON.stringify({ resume_of: 42 }),
+  body: JSON.stringify({ resume_of: 42, identity: "2:42:2026-01-01T00:00:00.000Z", ...payload }),
 }), { DB });
 
 test("resume reads corrected purpose at insertion after its source snapshot was read", async () => {
@@ -105,7 +105,7 @@ test("resume matches the raw legacy begin and keeps it private", async () => {
   const db = database(sqlite => sqlite.exec("UPDATE timesheets SET purpose = 'career' WHERE id = 42"));
   try {
     db.sqlite.exec("UPDATE timesheets SET begin = '2026-01-01 00:00:00.123456' WHERE id = 42");
-    const result = await resume(db);
+    const result = await resume(db, { identity: "2:42:2026-01-01T00:00:00.123Z" });
     assert.equal(result.status, 200);
     const entry = await result.json();
     assert.equal(entry.purpose, "career");
@@ -118,5 +118,26 @@ test("resume matches the raw legacy begin and keeps it private", async () => {
     assert.equal(publicSource.begin, "2026-01-01T00:00:00.123Z");
     assert.ok(!("stored_begin" in publicSource));
     assert.ok(!("raw_begin" in publicSource));
+  } finally { db.sqlite.close(); }
+});
+
+test("resume checks archive status inside insertion", async () => {
+  const db = database(() => {});
+  const batch = db.batch;
+  db.batch = async statements => {
+    db.sqlite.exec("UPDATE projects SET archived = 1 WHERE id = 1");
+    return batch(statements);
+  };
+  try {
+    assert.equal((await resume(db)).status, 400);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS total FROM timesheets").get().total, 1);
+  } finally { db.sqlite.close(); }
+});
+
+test("resume begins at or after the last segment end", async () => {
+  const db = database(() => {});
+  try {
+    assert.equal((await resume(db, { begin: "2026-01-01T00:59:59Z" })).status, 409);
+    assert.equal((await resume(db, { begin: "2026-01-01T01:00:00Z" })).status, 200);
   } finally { db.sqlite.close(); }
 });

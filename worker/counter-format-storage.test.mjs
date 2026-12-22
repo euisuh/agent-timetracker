@@ -50,11 +50,28 @@ function database() {
 
 const applyMigration = db => db.sqlite.exec(readFileSync(`migrations/${migration}`, "utf8"));
 const snapshot = db => [db.sqlite.prepare("SELECT * FROM timesheets").all(), db.sqlite.prepare("SELECT * FROM timesheet_tokens").all()];
-const request = (db, body) => worker.fetch(new Request("https://time-api.example.com/api/timesheets/42", {
-  method: body ? "PATCH" : "GET",
-  headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" },
-  ...(body ? { body: JSON.stringify(body) } : {}),
-}), { DB: db });
+function request(db, body) {
+  const options = {
+    method: body ? "PATCH" : "GET",
+    headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  };
+  return worker.fetch(new Request("https://time-api.example.com/api/timesheets/42", options), { DB: db });
+}
+
+test("aggregate overflow rolls back token rows and metadata", async () => {
+  const db = database();
+  try {
+    applyMigration(db);
+    db.sqlite.exec("INSERT INTO users (id, username, role, active, token_hash) VALUES (3, 'bob', 'user', 1, 'unused')");
+    const safe = await request(db, { tokens_by_agent: { alice: { input: Number.MAX_SAFE_INTEGER - 1 }, bob: { input: 1 } } });
+    assert.equal(safe.status, 200);
+    assert.equal((await safe.json()).tokens_input, Number.MAX_SAFE_INTEGER);
+    const before = snapshot(db);
+    assert.equal((await request(db, { description: "wrong", tokens_by_agent: { bob: { input: 3 } } })).status, 400);
+    assert.deepEqual(snapshot(db), before);
+  } finally { db.sqlite.close(); }
+});
 
 test("counter format migration preserves history and allows only null or the supported enum", () => {
   const db = database();

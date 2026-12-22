@@ -1,16 +1,21 @@
 import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const wrangler = "node_modules/.bin/wrangler";
-const workerEnv = { ...process.env, MINIFLARE_CACHE_DIR: ".wrangler/cache", WRANGLER_LOG_PATH: ".wrangler/logs", XDG_CONFIG_HOME: ".wrangler/config" };
-const runWrangler = (...args) => exec(wrangler, args, { env: workerEnv });
+const workerEnv = { ...process.env, WRANGLER_LOAD_DEV_VARS_FROM_DOT_ENV: "false" };
+const runWrangler = (...args) => exec(wrangler, [...args, "--persist-to", stateDir], { env: workerEnv });
 const base64url = value => Buffer.from(value).toString("base64url");
 
 let accessPrivateKey;
 let url;
 let worker;
+let stateDir;
 
 export const headers = (username, token) => ({ Host: "time-api.example.com", "X-AUTH-USER": username, "X-AUTH-TOKEN": token });
 
@@ -28,19 +33,33 @@ export async function accessJwt(payload = {}, key = accessPrivateKey) {
   return `${encodedHeader}.${encodedPayload}.${Buffer.from(signature).toString("base64url")}`;
 }
 
+// Lifecycle fixtures send the same entry snapshot a UI would have read.
+const entries = new Map();
+
 export async function request(path, { body, headers: extraHeaders, method = "GET" } = {}) {
   const options = { method, headers: { ...extraHeaders } };
+  const entryId = body?.resume_of ?? /^\/api\/timesheets\/(\d+)$/.exec(path)?.[1];
+  const entry = entries.get(Number(entryId));
+  if (entry && method === "DELETE") {
+    path += `?identity=${encodeURIComponent(entryIdentity(entry))}`;
+  } else if (entry && body && !("identity" in body)) {
+    body = { ...body, identity: entryIdentity(entry) };
+  }
   if (body !== undefined) {
     options.headers["content-type"] = "application/json";
     options.body = JSON.stringify(body);
   }
   const res = await fetch(`${url}${path}`, options);
-  return { body: res.status === 204 ? null : res.headers.get("content-type")?.includes("application/json") ? await res.json() : await res.text(), status: res.status };
+  const result = res.status === 204 ? null : res.headers.get("content-type")?.includes("application/json") ? await res.json() : await res.text();
+  if (res.ok && path.startsWith("/api/timesheets") && result?.id && result.begin) entries.set(result.id, result);
+  return { body: result, status: res.status };
 }
 
+const entryIdentity = entry => `${entry.user_id}:${entry.task_id ?? entry.id}:${entry.begin}`;
+
 export async function reset() {
-  await runWrangler("d1", "migrations", "apply", "timetracker", "--local");
-  await runWrangler("d1", "execute", "timetracker", "--local", "--command", `
+  entries.clear();
+  await sql(`
     DELETE FROM timesheet_tokens; DELETE FROM timesheets; DELETE FROM recommended_tasks;
     DELETE FROM projects; DELETE FROM users; DELETE FROM activities; DELETE FROM customers;
     INSERT INTO customers (id, name) VALUES (1, 'Internal');
@@ -54,28 +73,46 @@ export async function reset() {
   `);
 }
 
+export function sql(command) {
+  return runWrangler("d1", "execute", "timetracker", "--local", "--command", command);
+}
+
 export async function start() {
+  stateDir = await mkdtemp(join(tmpdir(), "timetracker-d1-"));
+  Object.assign(workerEnv, {
+    MINIFLARE_CACHE_DIR: join(stateDir, "cache"),
+    WRANGLER_LOG_PATH: join(stateDir, "logs"),
+    XDG_CONFIG_HOME: join(stateDir, "config"),
+  });
+  await runWrangler("d1", "migrations", "apply", "timetracker", "--local");
   await reset();
   const probe = createServer();
-  const port = await new Promise(resolve => probe.listen(0, () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
-  }));
+  const port = await new Promise((resolve, reject) => {
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
   url = `http://127.0.0.1:${port}`;
   const keyPair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
   accessPrivateKey = keyPair.privateKey;
   const accessJwks = { keys: [{ ...(await crypto.subtle.exportKey("jwk", keyPair.publicKey)), kid: "test-key", alg: "RS256", use: "sig" }] };
-  worker = execFile(wrangler, ["dev", "--local", "--local-upstream", "time.example.com", "--test-scheduled", "--port", String(port), "--var", `ACCESS_JWKS:${JSON.stringify(accessJwks)}`, "--var", "ACCESS_TEAM_DOMAIN:test.cloudflareaccess.com", "--var", "ACCESS_AUD:test-access-aud"], { env: workerEnv });
+  worker = execFile(wrangler, ["dev", "--local", "--local-upstream", "time.example.com", "--test-scheduled", "--port", String(port), "--var", `ACCESS_JWKS:${JSON.stringify(accessJwks)}`, "--var", "ACCESS_TEAM_DOMAIN:test.cloudflareaccess.com", "--var", "ACCESS_AUD:test-access-aud", "--persist-to", stateDir], { env: workerEnv });
   for (let attempt = 0; attempt < 240; attempt += 1) {
     try {
       if ((await fetch(`${url}/health`)).status === 200) return;
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  worker.kill();
   throw new Error("Worker did not start");
 }
 
-export function stop() {
-  worker?.kill();
+export async function stop() {
+  if (worker && worker.exitCode === null && worker.signalCode === null) {
+    const exited = once(worker, "exit");
+    worker.kill();
+    await exited;
+  }
+  if (stateDir) await rm(stateDir, { recursive: true, force: true });
 }

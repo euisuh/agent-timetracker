@@ -282,6 +282,13 @@ def _native_identity(entry: dict) -> dict:
     return identity
 
 
+def _entry_identity(entry: dict) -> str:
+    task_id = entry.get("task_id")
+    if task_id is None:
+        task_id = entry["id"]
+    return f"{entry['user_id']}:{task_id}:{entry['begin']}"
+
+
 def _native_source() -> dict:
     return {"kind": "codex_native", "home": str(Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).resolve())}
 
@@ -333,6 +340,7 @@ def _close_native(agent: str, entry_id: int, reason: str, work_dir: str | None) 
     """Handle opted segments, including failed receipts; False means legacy."""
     tokens_by_agent = None
     cutoff = None
+    entry_identity = None
     failure = "receipt_unavailable"
     try:
         if not _native_exists(_NATIVE_RECEIPT_ROOT):
@@ -342,6 +350,7 @@ def _close_native(agent: str, entry_id: int, reason: str, work_dir: str | None) 
         if not _native_exists(directory):
             return False
         entry = _request("GET", f"/api/timesheets/{entry_id}", agent)
+        entry_identity = _entry_identity(entry)
         identity = _native_identity(entry)
         marker = _native_marker(directory, identity["begin"])
         path = directory / f"{entry_id}.json"
@@ -384,7 +393,7 @@ def _close_native(agent: str, entry_id: int, reason: str, work_dir: str | None) 
         _native_warn(failure)
     options = {"end": cutoff} if cutoff is not None else {}
     close = pause_task if reason == "paused" else end_task
-    close(agent, entry_id, tokens_by_agent=tokens_by_agent, work_dir=work_dir, **options)
+    close(agent, entry_id, tokens_by_agent=tokens_by_agent, work_dir=work_dir, identity=entry_identity, **options)
     return True
 
 
@@ -433,13 +442,14 @@ def start_task(agent: str, project: str, task_name: str, kind: str = "Assigned T
     return entry["id"]
 
 
-def end_task(agent: str, entry_id: int, tokens: dict | None = None, tokens_by_agent: dict | None = None, work_dir: str | None = None, end: str | None = None) -> None:
+def end_task(agent: str, entry_id: int, tokens: dict | None = None, tokens_by_agent: dict | None = None, work_dir: str | None = None, end: str | None = None, *, identity: str | None = None) -> None:
     """Call exactly once, when the assigned task is fully complete. `tokens`
     is a flat dict attributed entirely to the entry's own user (manual
     --tokens-json override). `tokens_by_agent` is {username: token_dict} —
     what auto-detect produces, since a single entry can carry work from more
     than one agent."""
-    body = {"end_reason": "done"}
+    path = f"/api/timesheets/{entry_id}"
+    body = {"end_reason": "done", "identity": identity if identity is not None else _entry_identity(_request("GET", path, agent))}
     if end is not None:
         body["end"] = end
     if tokens:
@@ -449,7 +459,7 @@ def end_task(agent: str, entry_id: int, tokens: dict | None = None, tokens_by_ag
     work_dir = work_dir or os.environ.get("TIMETRACKER_WORK_DIR")
     if work_dir and (repo := _repo_name(work_dir)) is not None:
         body["repo"] = repo
-    _request("PATCH", f"/api/timesheets/{entry_id}", agent, body)
+    _request("PATCH", path, agent, body)
 
 
 def _merge_usage(breakdown: dict[str, dict], username: str, usage: dict | None) -> None:
@@ -601,13 +611,14 @@ def _claude_transcript_tokens(work_dir: str, begin: datetime, until: datetime | 
         return None
 
 
-def pause_task(agent: str, entry_id: int, tokens_by_agent: dict | None = None, work_dir: str | None = None, end: str | None = None) -> None:
+def pause_task(agent: str, entry_id: int, tokens_by_agent: dict | None = None, work_dir: str | None = None, end: str | None = None, *, identity: str | None = None) -> None:
     """Stop the clock without marking the task done (e.g. session interrupted
     mid-task). Same API call as end_task, but semantically the task is not
     finished — call resume_task() later to continue it. The backend has no
     native pause, so the entry is closed here and a new one opened on resume;
     they are linked only by matching `description` text for reporting."""
-    body = {"end_reason": "paused"}
+    path = f"/api/timesheets/{entry_id}"
+    body = {"end_reason": "paused", "identity": identity if identity is not None else _entry_identity(_request("GET", path, agent))}
     if end is not None:
         body["end"] = end
     if tokens_by_agent:
@@ -615,7 +626,7 @@ def pause_task(agent: str, entry_id: int, tokens_by_agent: dict | None = None, w
     work_dir = work_dir or os.environ.get("TIMETRACKER_WORK_DIR")
     if work_dir and (repo := _repo_name(work_dir)) is not None:
         body["repo"] = repo
-    _request("PATCH", f"/api/timesheets/{entry_id}", agent, body)
+    _request("PATCH", path, agent, body)
 
 
 def resume_task(agent: str, entry_id_or_project: int | str, task_name: str | None = None, kind: str = "Assigned Task", work_dir: str | None = None, native: bool = False) -> int:
@@ -635,16 +646,14 @@ def resume_task(agent: str, entry_id_or_project: int | str, task_name: str | Non
             and latest[(entry.get("user_id"), entry.get("task_id") if entry.get("task_id") is not None else entry["id"])] == entry["id"]
         ]
         if paused:
-            entry = _post_entry(
-                agent,
-                {"resume_of": max(paused, key=lambda entry: entry["id"])["id"]},
-                native,
-            )
+            source = max(paused, key=lambda entry: entry["id"])
+            entry = _post_entry(agent, {"resume_of": source["id"], "identity": _entry_identity(source)}, native)
             return entry["id"]
         print("note: no matching paused task; starting new entry", file=sys.stderr)
         options = {"native": True} if native else {}
         return start_task(agent, entry_id_or_project, task_name, kind, work_dir, **options)
-    entry = _post_entry(agent, {"resume_of": entry_id_or_project}, native)
+    source = _request("GET", f"/api/timesheets/{entry_id_or_project}", agent)
+    entry = _post_entry(agent, {"resume_of": entry_id_or_project, "identity": _entry_identity(source)}, native)
     return entry["id"]
 
 

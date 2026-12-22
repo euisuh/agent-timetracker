@@ -3,6 +3,8 @@ const COUNTER_FORMAT = "codex_response_exclusive_v1";
 const PATCH_FIELDS = new Set(["project", "activity", "description", "repo", "purpose"]);
 const JSON_HEADERS = { "content-type": "application/json; charset=UTF-8", "cache-control": "no-store" };
 const MAX_TEXT = 1000;
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const JWKS_MAX_AGE = 900_000;
 let cachedJwks;
 
 class HttpError extends Error {
@@ -46,7 +48,29 @@ function patchRepo(payload) {
 
 async function body(request) {
   try {
-    const value = await request.json();
+    if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) fail(413, "JSON body too large");
+    const stream = request.body;
+    if (!stream) fail(400, "Invalid JSON body");
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    const chunks = [];
+    let bytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_BODY_BYTES) {
+          void reader.cancel().catch(() => {});
+          fail(413, "JSON body too large");
+        }
+        chunks.push(decoder.decode(value, { stream: true }));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    chunks.push(decoder.decode());
+    const value = JSON.parse(chunks.join(""));
     if (!isObject(value)) fail(400, "Invalid JSON object");
     return value;
   } catch (error) {
@@ -105,12 +129,15 @@ function decodeJwtPart(value) {
 export async function refreshAccessJwks(source, fetcher, cached, now = Date.now(), refresh = false) {
   if (!refresh && cached?.source === source && cached.expires > now) return cached;
   try {
-    const value = await (await fetcher(source)).json();
+    const result = await fetcher(source);
+    if (result.ok === false) throw new Error("Access JWKS request failed");
+    const value = await result.json();
     if (!Array.isArray(value.keys)) throw new Error("Invalid Access JWKS");
-    return { source, value, fetched: now, expires: now + 300_000 };
+    return { source, value, fetched: now, lastSuccess: now, expires: now + 300_000 };
   } catch {
-    // Keep the last good keys through a failed refresh; only report "unavailable" when there are none.
-    if (cached?.source === source && cached.value) return { ...cached, fetched: now, expires: now + 30_000 };
+    if (cached?.source === source && cached.value && now < cached.lastSuccess + JWKS_MAX_AGE) {
+      return { ...cached, fetched: now, expires: Math.min(now + 30_000, cached.lastSuccess + JWKS_MAX_AGE) };
+    }
     return { source, value: null, fetched: now, expires: now + 30_000 };
   }
 }
@@ -191,8 +218,8 @@ async function sweepStaleEntries(db, env, userId) {
   const hours = staleHours(env);
   const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
   const clause = userId == null ? "" : " AND user_id = ?";
-  const rows = await all(db, `SELECT id, begin FROM timesheets WHERE end IS NULL AND begin < ?${clause}`, cutoff, ...(userId == null ? [] : [userId]));
-  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND end IS NULL", new Date(Date.parse(outputDate(row.begin)) + hours * 3_600_000).toISOString(), row.id));
+  const rows = await all(db, `SELECT id, user_id, begin FROM timesheets WHERE end IS NULL AND julianday(begin) < julianday(?)${clause}`, cutoff, ...(userId == null ? [] : [userId]));
+  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND julianday(begin) < julianday(?) AND end IS NULL", new Date(Date.parse(outputDate(row.begin)) + hours * 3_600_000).toISOString(), row.id, row.user_id, row.begin, cutoff));
   let closed = 0;
   for (let offset = 0; offset < updates.length; offset += 1000) {
     const results = await db.batch(updates.slice(offset, offset + 1000));
@@ -294,7 +321,7 @@ async function listedTimesheets(url, db, env, user) {
   for (const [name, operator] of [["begin", ">="], ["end", "<="]]) {
     const value = url.searchParams.get(name);
     if (value != null) {
-      conditions.push(`t.begin ${operator} ?`);
+      conditions.push(`julianday(t.begin) ${operator} julianday(?)`);
       values.push(iso(value));
     }
   }
@@ -328,6 +355,11 @@ function validPurpose(value) {
   return value;
 }
 
+function requireEntryIdentity(entry, identity) {
+  if (identity == null) fail(428, "Timesheet identity required");
+  if (identity !== `${entry.user_id}:${entry.task_id ?? entry.id}:${entry.begin}`) fail(409, "Timesheet changed before mutation");
+}
+
 async function createTimesheet(request, db, env, user) {
   const payload = await body(request);
   if ("resume_of" in payload && "purpose" in payload) fail(400, "Purpose cannot be supplied when resuming");
@@ -337,6 +369,7 @@ async function createTimesheet(request, db, env, user) {
   if ("resume_of" in payload) {
     if (!isId(payload.resume_of)) fail(400, "Invalid resume_of");
     source = await ownedEntry(db, numberId(payload.resume_of), user, true);
+    requireEntryIdentity(source, payload.identity);
     if (await first(db, "SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL", source.user_id, source.task_id ?? source.id)) fail(409, "Task already has a running entry");
   }
   const description = source ? source.description : requireText(payload, "description");
@@ -349,17 +382,34 @@ async function createTimesheet(request, db, env, user) {
     findNamed(db, "projects", payload.project, "project"),
     findNamed(db, "activities", payload.activity, "activity"),
   ]);
-  if ((await first(db, "SELECT archived FROM projects WHERE id = ?", project.id)).archived) fail(400, "Project is archived");
+  if ((await first(db, "SELECT archived FROM projects WHERE id = ?", project.id))?.archived) fail(400, "Project is archived");
   const begin = payload.begin == null ? new Date().toISOString() : iso(payload.begin, "Invalid begin datetime");
+  const nextId = "(SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM timesheets), 0)) + 1 FROM timesheet_id_sequence)";
   const insert = source
-    ? query(db, "INSERT INTO timesheets (user_id, project_id, activity_id, task_id, description, repo, purpose, begin) SELECT ?, ?, ?, ?, ?, ?, purpose, ? FROM timesheets WHERE id = ? AND user_id = ? AND COALESCE(task_id, id) = ? AND begin = ? AND NOT EXISTS (SELECT 1 FROM timesheets WHERE user_id IN (?, ?) AND COALESCE(task_id, id) = ? AND end IS NULL)", user.id, project.id, activity.id, source.task_id ?? source.id, description, repo, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.user_id, user.id, source.task_id ?? source.id)
-    : query(db, "INSERT INTO timesheets (user_id, project_id, activity_id, task_id, description, repo, purpose, begin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", user.id, project.id, activity.id, null, description, repo, purpose, begin);
-  const statements = [insert];
-  if (!source) statements.push(query(db, "UPDATE timesheets SET task_id = id WHERE id = last_insert_rowid()"));
-  const [result] = await db.batch(statements);
+    ? query(db, `INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, repo, purpose, begin)
+        SELECT ${nextId}, ?, source.project_id, source.activity_id, ?, source.description, source.repo, source.purpose, ?
+        FROM timesheets AS source JOIN projects ON projects.id = source.project_id
+        WHERE source.id = ? AND source.user_id = ? AND COALESCE(source.task_id, source.id) = ? AND source.begin = ?
+          AND projects.archived = 0
+          AND NOT EXISTS (
+            SELECT 1 FROM timesheets AS segment
+            WHERE segment.user_id IN (?, ?) AND COALESCE(segment.task_id, segment.id) = ?
+              AND (segment.end IS NULL OR julianday(segment.end) > julianday(?))
+          )`, user.id, source.task_id ?? source.id, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.user_id, user.id, source.task_id ?? source.id, begin)
+    : query(db, `INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, repo, purpose, begin)
+        SELECT ${nextId}, ?, id, ?, ${nextId}, ?, ?, ?, ? FROM projects WHERE id = ? AND archived = 0`,
+      user.id, activity.id, description, repo, purpose, begin, project.id);
+  const [result] = await db.batch([
+    insert,
+    query(db, "UPDATE timesheet_id_sequence SET last_id = MAX(last_id, COALESCE((SELECT MAX(id) FROM timesheets), 0))"),
+  ]);
   if (!result.meta.changes) {
-    if (source && await first(db, "SELECT 1 FROM timesheets WHERE id = ? AND user_id = ? AND COALESCE(task_id, id) = ? AND begin = ?", source.id, source.user_id, source.task_id ?? source.id, source.stored_begin)) fail(409, "Task already has a running entry");
-    fail(404, "Timesheet not found");
+    if (!source) fail(400, "Project is archived or unavailable");
+    const current = await first(db, `SELECT projects.archived FROM timesheets JOIN projects ON projects.id = timesheets.project_id
+      WHERE timesheets.id = ? AND user_id = ? AND COALESCE(task_id, timesheets.id) = ? AND begin = ?`, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin);
+    if (!current) fail(404, "Timesheet not found");
+    if (current.archived) fail(400, "Project is archived");
+    fail(409, "Task is running or resume begins before a previous segment ended");
   }
   return ownedEntry(db, result.meta.last_row_id, user);
 }
@@ -372,14 +422,21 @@ function validateTokenMap(value, label) {
   }
 }
 
-async function mutateTimesheet(db, entry, statements, reopen = false) {
-  let condition = "id = ? AND user_id = ? AND begin = ? AND COALESCE(task_id, id) = ?";
+async function mutateTimesheet(db, entry, statements, end) {
+  let condition = "target.id = ? AND target.user_id = ? AND target.begin = ? AND COALESCE(target.task_id, target.id) = ?";
   const values = [entry.id, entry.user_id, entry.stored_begin, entry.task_id ?? entry.id];
-  if (reopen) {
-    condition += " AND NOT EXISTS (SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL AND id != ?)";
-    values.push(entry.user_id, entry.task_id ?? entry.id, entry.id);
+  if (end !== undefined) {
+    const successor = "(julianday(segment.begin), segment.id) > (julianday(target.begin), target.id)";
+    const overlap = end === null ? `segment.end IS NULL OR ${successor}` : `(${successor}) AND julianday(segment.begin) < julianday(?)`;
+    if (end !== null) values.push(end);
+    condition += ` AND NOT EXISTS (
+      SELECT 1 FROM timesheets AS segment
+      WHERE segment.user_id = target.user_id AND COALESCE(segment.task_id, segment.id) = COALESCE(target.task_id, target.id)
+        AND segment.id != target.id
+        AND (${overlap})
+    )`;
   }
-  const identity = `SELECT 1 FROM timesheets WHERE ${condition}`;
+  const identity = `SELECT 1 FROM timesheets AS target WHERE ${condition}`;
   // An invalid JSON sentinel aborts the whole D1 batch before any mutation.
   const guard = query(db, `SELECT json(CASE WHEN EXISTS (${identity}) THEN '1' ELSE 'stale' END)`, ...values);
   try {
@@ -430,6 +487,55 @@ async function applyReviewedPurpose(db, entry, payload) {
   }
 }
 
+async function timesheetMetadata(db, payload) {
+  const fields = [];
+  const values = [];
+  if ("project" in payload) {
+    const project = await findNamed(db, "projects", payload.project, "project");
+    if (project.archived) fail(400, "Project is archived");
+    fields.push("project_id = ?");
+    values.push(project.id);
+  }
+  if ("activity" in payload) {
+    const activity = await findNamed(db, "activities", payload.activity, "activity");
+    fields.push("activity_id = ?");
+    values.push(activity.id);
+  }
+  if ("description" in payload) {
+    fields.push("description = ?");
+    values.push(requireText(payload, "description"));
+  }
+  if ("repo" in payload) {
+    fields.push("repo = ?");
+    values.push(patchRepo(payload));
+  }
+  return { fields, values };
+}
+
+async function mutateTask(request, db, user, entryId, params) {
+  const entry = await ownedEntry(db, entryId, user, true);
+  const taskId = entry.task_id ?? entry.id;
+  if (params.get("owner") !== String(entry.user_id) || params.get("task") !== String(taskId) || params.get("begin") !== entry.begin) fail(409, "Task changed before mutation");
+  const task = "user_id = ? AND COALESCE(task_id, id) = ?";
+  const statements = [];
+  if (request.method === "DELETE") {
+    statements.push(query(db, `DELETE FROM timesheet_tokens WHERE timesheet_id IN (SELECT id FROM timesheets WHERE ${task})`, entry.user_id, taskId));
+    statements.push(query(db, `DELETE FROM timesheets WHERE ${task}`, entry.user_id, taskId));
+  } else {
+    const payload = await body(request);
+    const keys = Object.keys(payload);
+    if (!keys.length || keys.some(key => !PATCH_FIELDS.has(key))) fail(400, "Invalid task metadata");
+    const { fields, values } = await timesheetMetadata(db, payload);
+    if ("purpose" in payload) {
+      fields.push("purpose = ?");
+      values.push(validPurpose(payload.purpose));
+    }
+    statements.push(query(db, `UPDATE timesheets SET ${fields.join(", ")} WHERE ${task}`, ...values, entry.user_id, taskId));
+  }
+  await mutateTimesheet(db, entry, statements);
+  return empty();
+}
+
 async function patchTimesheet(request, db, env, user, entryId) {
   const entry = await ownedEntry(db, entryId, user, true);
   const payload = await body(request);
@@ -438,20 +544,12 @@ async function patchTimesheet(request, db, env, user, entryId) {
     return ownedEntry(db, entryId, user);
   }
   if ("tokens" in payload && "tokens_by_agent" in payload) fail(400, "Supply either tokens or tokens_by_agent");
+  const closesRunning = entry.end === null && ![...PATCH_FIELDS].some(key => key in payload);
+  if ("end" in payload || "end_reason" in payload || closesRunning) requireEntryIdentity(entry, payload.identity);
   if (payload.end === null && Date.parse(entry.begin) < Date.now() - staleHours(env) * 3_600_000) fail(409, "Cannot reopen a stale timesheet");
-  if (payload.end === null && await first(db, "SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL AND id != ?", entry.user_id, entry.task_id ?? entry.id, entryId)) fail(409, "Task already has a running entry");
   const statements = [];
-  if ("project" in payload) {
-    const project = await findNamed(db, "projects", payload.project, "project");
-    if (project.archived) fail(400, "Project is archived");
-    statements.push(query(db, "UPDATE timesheets SET project_id = ? WHERE id = ?", project.id, entryId));
-  }
-  if ("activity" in payload) {
-    const activity = await findNamed(db, "activities", payload.activity, "activity");
-    statements.push(query(db, "UPDATE timesheets SET activity_id = ? WHERE id = ?", activity.id, entryId));
-  }
-  if ("description" in payload) statements.push(query(db, "UPDATE timesheets SET description = ? WHERE id = ?", requireText(payload, "description"), entryId));
-  if ("repo" in payload) statements.push(query(db, "UPDATE timesheets SET repo = ? WHERE id = ?", patchRepo(payload), entryId));
+  const { fields, values } = await timesheetMetadata(db, payload);
+  if (fields.length) statements.push(query(db, `UPDATE timesheets SET ${fields.join(", ")} WHERE id = ?`, ...values, entryId));
   if ("purpose" in payload) statements.push(query(db, "UPDATE timesheets SET purpose = ? WHERE user_id = ? AND COALESCE(task_id, id) = ?", validPurpose(payload.purpose), entry.user_id, entry.task_id ?? entry.id));
   if ("end_reason" in payload && !["done", "paused", "auto"].includes(payload.end_reason)) fail(400, "Invalid end_reason");
   if ("tokens" in payload) {
@@ -473,11 +571,11 @@ async function patchTimesheet(request, db, env, user, entryId) {
       statements.push(query(db, `INSERT INTO timesheet_tokens (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")}) ON CONFLICT(timesheet_id, user_id) ${conflict}`, entryId, agent.id, ...keys.map(key => values[key]), values.counter_format ?? null));
     }
   }
-  if ("end" in payload) {
-    const end = payload.end === null ? null : iso(payload.end, "Invalid end datetime");
+  const end = "end" in payload && payload.end !== null ? iso(payload.end, "Invalid end datetime") : payload.end;
+  if (end !== undefined) {
     if (end !== null && Date.parse(end) < Date.parse(entry.begin)) fail(400, "end must not precede begin");
     statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ?, auto_closed = 0 WHERE id = ?", end, end === null ? null : payload.end_reason ?? "done", entryId));
-  } else if (entry.end === null && ("end_reason" in payload || ![...PATCH_FIELDS].some(key => key in payload))) {
+  } else if (entry.end === null && ("end_reason" in payload || closesRunning)) {
     const end = new Date().toISOString();
     if (Date.parse(end) < Date.parse(entry.begin)) fail(400, "end must not precede begin");
     // A concurrent end may have committed since the read; keep the first end.
@@ -486,14 +584,26 @@ async function patchTimesheet(request, db, env, user, entryId) {
     statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ?", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
   }
   if ("tokens_by_agent" in payload) {
-    statements.push(query(db, `UPDATE timesheets SET ${TOKEN_KEYS.map(key => `tokens_${key} = (SELECT COALESCE(SUM(${key}), 0) FROM timesheet_tokens WHERE timesheet_id = timesheets.id)`).join(", ")} WHERE id = ?`, entryId));
+    // Raise SQLite's integer overflow error inside the batch so all edits roll back.
+    const totals = TOKEN_KEYS.map(key => `tokens_${key} = (
+      SELECT CASE WHEN SUM(${key}) > ${Number.MAX_SAFE_INTEGER} THEN abs(-9223372036854775808) ELSE COALESCE(SUM(${key}), 0) END
+      FROM timesheet_tokens WHERE timesheet_id = timesheets.id
+    )`);
+    statements.push(query(db, `UPDATE timesheets SET ${totals.join(", ")} WHERE id = ?`, entryId));
   }
-  if (statements.length) await mutateTimesheet(db, entry, statements, payload.end === null);
+  try {
+    if (statements.length) await mutateTimesheet(db, entry, statements, end);
+  } catch (error) {
+    if ("tokens_by_agent" in payload && error instanceof Error && error.message.includes("integer overflow")) {
+      fail(400, "Total tokens per counter exceed the safe integer limit");
+    }
+    throw error;
+  }
   return ownedEntry(db, entryId, user);
 }
 
 async function route(request, env) {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   const db = env.DB;
   if (pathname === "/health") {
     await first(db, "SELECT 1 AS ok");
@@ -589,9 +699,11 @@ async function route(request, env) {
   const timesheetPath = /^\/api\/timesheets\/(\d+)$/.exec(pathname);
   if (timesheetPath) {
     const entryId = Number(timesheetPath[1]);
+    if (searchParams.has("task") && ["PATCH", "DELETE"].includes(request.method)) return mutateTask(request, db, user, entryId, searchParams);
     if (request.method === "GET") return response(await ownedEntry(db, entryId, user));
     if (request.method === "DELETE") {
       const entry = await ownedEntry(db, entryId, user, true);
+      requireEntryIdentity(entry, searchParams.get("identity"));
       await mutateTimesheet(db, entry, [
         query(db, "DELETE FROM timesheet_tokens WHERE timesheet_id = ?", entryId),
         query(db, "DELETE FROM timesheets WHERE id = ?", entryId),

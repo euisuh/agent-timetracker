@@ -48,12 +48,15 @@ function database(interleave) {
   };
 }
 
-const mutation = (db, method, body, interleave) => {
-  const request = new Request("https://time-api.example.com/api/timesheets/42", {
-    method, headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" },
-    ...(method === "DELETE" ? {} : { body: JSON.stringify(body) }),
-  });
-  if (interleave) request.json = async () => { interleave(db.sqlite); return body; };
+const mutation = (db, method, body, interleave, search = "") => {
+  const options = { method, headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" } };
+  if (method !== "DELETE") options.body = JSON.stringify(search ? body : { identity: "2:42:2026-01-01T00:00:00.000Z", ...body });
+  if (method === "DELETE" && !search) search = "?identity=2:42:2026-01-01T00:00:00.000Z";
+  const request = new Request(`https://time-api.example.com/api/timesheets/42${search}`, options);
+  if (interleave) {
+    const stream = request.body;
+    Object.defineProperty(request, "body", { get() { interleave(db.sqlite); return stream; } });
+  }
   return worker.fetch(request, { DB: db });
 };
 
@@ -100,7 +103,7 @@ test("PATCH and DELETE accept legacy raw begin timestamps without exposing them"
     const entry = await result.json();
     assert.equal(entry.description, "corrected");
     assert.ok(!("stored_begin" in entry));
-    assert.equal((await mutation(db, "DELETE")).status, 204);
+    assert.equal((await mutation(db, "DELETE", null, null, `?identity=2:42:${entry.begin}`)).status, 204);
     assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS total FROM timesheets").get().total, 0);
   } finally { db.sqlite.close(); }
 });
@@ -133,10 +136,10 @@ test("reopen distinguishes owners and legacy null task IDs", async () => {
     const begin = recent(db);
     db.sqlite.exec("INSERT INTO users (id, username, role, active, token_hash) VALUES (3, 'bob', 'user', 1, 'unused')");
     running(db.sqlite, 3, begin);
-    assert.equal((await mutation(db, "PATCH", { end: null })).status, 200);
+    assert.equal((await mutation(db, "PATCH", { end: null, identity: `2:42:${begin}` })).status, 200);
     db.sqlite.prepare("UPDATE timesheets SET end = ?, task_id = NULL WHERE id = 42").run(begin);
     db.sqlite.exec("UPDATE timesheets SET user_id = 2 WHERE id = 43");
-    assert.equal((await mutation(db, "PATCH", { end: null })).status, 409);
+    assert.equal((await mutation(db, "PATCH", { end: null, identity: `2:42:${begin}` })).status, 409);
     assert.equal(db.sqlite.prepare("SELECT end FROM timesheets WHERE id = 42").get().end, begin);
   } finally { db.sqlite.close(); }
 });
@@ -147,7 +150,24 @@ test("reopen rechecks competing running segments inside its atomic batch", async
   const batch = db.batch.bind(db);
   db.batch = async statements => { running(db.sqlite, 2, begin); return batch(statements); };
   try {
-    assert.equal((await mutation(db, "PATCH", { end: null, description: "wrong" })).status, 409);
+    assert.equal((await mutation(db, "PATCH", { end: null, description: "wrong", identity: `2:42:${begin}` })).status, 409);
+    const entry = db.sqlite.prepare("SELECT end, description FROM timesheets WHERE id = 42").get();
+    assert.equal(entry.end, begin);
+    assert.equal(entry.description, "research task");
+  } finally { db.sqlite.close(); }
+});
+
+test("reopen rejects a later segment closed just before the batch", async () => {
+  const db = database(() => {});
+  const begin = recent(db);
+  const batch = db.batch.bind(db);
+  db.batch = async statements => {
+    running(db.sqlite, 2, begin);
+    db.sqlite.prepare("UPDATE timesheets SET end = ?, end_reason = 'done' WHERE id = 43").run(begin);
+    return batch(statements);
+  };
+  try {
+    assert.equal((await mutation(db, "PATCH", { end: null, description: "wrong", identity: `2:42:${begin}` })).status, 409);
     const entry = db.sqlite.prepare("SELECT end, description FROM timesheets WHERE id = 42").get();
     assert.equal(entry.end, begin);
     assert.equal(entry.description, "research task");
@@ -167,4 +187,148 @@ test("PATCH rejects source deletion or same-owner identity replacement", async (
       if (row) assert.equal(row.description, "research task");
     } finally { db.sqlite.close(); }
   }
+});
+
+const taskQuery = "?task=42&owner=2&begin=2026-01-01T00%3A00%3A00.000Z";
+
+test("task metadata and deletion affect all owned segments and preserve another owner's task", async () => {
+  const db = database(() => {});
+  try {
+    db.sqlite.exec("UPDATE timesheets SET task_id = NULL WHERE id = 42");
+    db.sqlite.exec("INSERT INTO users (id, username, role, active, token_hash) VALUES (3, 'bob', 'user', 1, 'unused')");
+    running(db.sqlite, 2, "2026-01-01T02:00:00Z");
+    db.sqlite.exec(`INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin)
+      VALUES (44, 3, 1, 1, 42, 'other owner', '2026-01-01T03:00:00Z');
+      INSERT INTO timesheet_tokens (timesheet_id, user_id, input) VALUES (43, 2, 5), (44, 3, 10)`);
+    assert.equal((await mutation(db, "PATCH", { description: "wrong", purpose: "invalid" }, null, taskQuery)).status, 400);
+    assert.equal(db.sqlite.prepare("SELECT description FROM timesheets WHERE id = 42").get().description, "research task");
+    assert.equal((await mutation(db, "PATCH", { description: "edited", purpose: "support" }, null, taskQuery)).status, 204);
+    assert.deepEqual(db.sqlite.prepare("SELECT description, purpose FROM timesheets ORDER BY id").all().map(row => [row.description, row.purpose]),
+      [["edited", "support"], ["edited", "support"], ["other owner", null]]);
+    assert.equal((await mutation(db, "DELETE", null, null, taskQuery.replace("owner=2", "owner=3"))).status, 409);
+    const batch = db.batch.bind(db);
+    db.batch = statements => batch([...statements, db.prepare("SELECT json(?)").bind("invalid")]);
+    assert.equal((await mutation(db, "DELETE", null, null, taskQuery)).status, 500);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS total FROM timesheet_tokens").get().total, 2);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS total FROM timesheets").get().total, 3);
+    db.batch = batch;
+    assert.equal((await mutation(db, "DELETE", null, null, taskQuery)).status, 204);
+    assert.deepEqual(db.sqlite.prepare("SELECT id FROM timesheets").all().map(row => row.id), [44]);
+    assert.deepEqual(db.sqlite.prepare("SELECT timesheet_id FROM timesheet_tokens").all().map(row => row.timesheet_id), [44]);
+  } finally { db.sqlite.close(); }
+});
+
+test("stale sweep skips IDs reused after selection", async () => {
+  const db = database(() => {});
+  try {
+    db.sqlite.exec("UPDATE timesheets SET end = NULL WHERE id = 42");
+    const batch = db.batch.bind(db);
+    db.batch = statements => { replaceOwner(db.sqlite); return batch(statements); };
+    let sweep;
+    await worker.scheduled({}, { DB: db }, { waitUntil(promise) { sweep = promise; } });
+    await sweep;
+    assertReplacementIntact(db.sqlite);
+    assert.equal(db.sqlite.prepare("SELECT end FROM timesheets WHERE id = 42").get().end, null);
+  } finally { db.sqlite.close(); }
+});
+
+test("stale sweep compares same-day legacy timestamps by time", async t => {
+  const db = database(() => {});
+  t.after(() => db.sqlite.close());
+  t.mock.method(Date, "now", () => Date.parse("2026-01-01T04:00:00Z"));
+  db.sqlite.exec(`UPDATE timesheets SET begin = '2026-01-01 03:00:00', end = NULL WHERE id = 42;
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, description, begin)
+    VALUES (43, 2, 1, 1, 'stale', '2026-01-01 01:00:00');`);
+  let sweep;
+  await worker.scheduled({}, { DB: db }, { waitUntil(promise) { sweep = promise; } });
+  await sweep;
+  assert.deepEqual(db.sqlite.prepare("SELECT end FROM timesheets ORDER BY id").all().map(row => row.end), [
+    null, "2026-01-01T03:00:00.000Z",
+  ]);
+});
+
+test("listing includes only legacy starts within the requested time window", async t => {
+  const db = database(() => {});
+  t.after(() => db.sqlite.close());
+  db.sqlite.exec(`UPDATE timesheets SET begin = '2026-01-01 01:00:00' WHERE id = 42;
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, description, begin)
+    VALUES (43, 2, 1, 1, 'late', '2026-01-01 02:00:00');`);
+  const result = await worker.fetch(new Request(
+    "https://time-api.example.com/api/timesheets?begin=2026-01-01T01:00:00Z&end=2026-01-01T01:30:00Z",
+    { headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" } },
+  ), { DB: db });
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).map(row => row.id), [42]);
+});
+
+test("extending a segment checks a concurrent legacy successor before writing any edits", async t => {
+  const db = database(() => {});
+  t.after(() => db.sqlite.close());
+  const batch = db.batch.bind(db);
+  db.batch = statements => {
+    db.batch = batch;
+    db.sqlite.exec(`INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin)
+      VALUES (43, 2, 1, 1, 42, 'successor', '2026-01-01 02:00:00');`);
+    return batch(statements);
+  };
+  const original = db.sqlite.prepare("SELECT * FROM timesheets WHERE id = 42").get();
+  const rejected = await mutation(db, "PATCH", {
+    end: "2026-01-01T02:00:00.001Z", description: "must roll back", tokens_by_agent: { alice: { input: 99 } },
+  });
+  assert.equal(rejected.status, 409);
+  assert.deepEqual(db.sqlite.prepare("SELECT * FROM timesheets WHERE id = 42").get(), original);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS total FROM timesheet_tokens").get().total, 0);
+  assert.equal((await mutation(db, "PATCH", { end: "2026-01-01T02:00:00Z" })).status, 200);
+});
+
+test("oversized streaming JSON returns 413 and cancels without reading the rest", async () => {
+  const db = database(() => {});
+  let cancelled = false;
+  let pulls = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      pulls += 1;
+      if (pulls > 6) return controller.close();
+      controller.enqueue(new Uint8Array(1024 * 1024));
+    },
+    cancel() { cancelled = true; },
+  });
+  try {
+    const result = await worker.fetch(new Request("https://time-api.example.com/api/timesheets/42", {
+      method: "PATCH", headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" }, body: stream, duplex: "half",
+    }), { DB: db });
+    assert.equal(result.status, 413);
+    assert.equal(cancelled, true);
+    assert.ok(pulls < 7);
+  } finally { db.sqlite.close(); }
+});
+
+test("lifecycle mutations require the client snapshot before writing", async () => {
+  const db = database(() => {});
+  try {
+    assert.equal((await mutation(db, "PATCH", { end_reason: "done", identity: null })).status, 428);
+    assert.equal((await mutation(db, "PATCH", { end_reason: "done", identity: "2:42:2026-01-02T00:00:00.000Z" })).status, 409);
+    assert.equal(db.sqlite.prepare("SELECT end_reason FROM timesheets WHERE id = 42").get().end_reason, "paused");
+  } finally { db.sqlite.close(); }
+});
+
+test("migration-only Assigned Task works and create never reissues a deleted ID", async () => {
+  const db = database(() => {});
+  const headers = { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" };
+  const create = () => worker.fetch(new Request("https://time-api.example.com/api/timesheets", {
+    method: "POST", headers, body: JSON.stringify({ project: 1, activity: "Assigned Task", description: "task" }),
+  }), { DB: db });
+  try {
+    const first = await create();
+    assert.equal(first.status, 200);
+    const entry = await first.json();
+    const deleted = await worker.fetch(new Request(
+      `https://time-api.example.com/api/timesheets/${entry.id}?identity=2:${entry.id}:${entry.begin}`,
+      { method: "DELETE", headers },
+    ), { DB: db });
+    assert.equal(deleted.status, 204);
+    const second = await create();
+    assert.equal(second.status, 200);
+    assert.ok((await second.json()).id > entry.id);
+  } finally { db.sqlite.close(); }
 });

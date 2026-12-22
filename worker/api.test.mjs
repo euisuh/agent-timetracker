@@ -64,12 +64,19 @@ test("access dashboard mutations reject cross-origin requests", async () => {
 
 test("create strips description", async () => assert.equal((await entry("alice", "  padded task  ")).description, "padded task"));
 
-test("new timesheets assign their task id atomically", async () => {
+test("concurrent creates assign distinct entry IDs and matching task IDs", async () => {
+  const created = await Promise.all(Array.from({ length: 8 }, (_, i) => entry("alice", `concurrent ${i}`)));
+  assert.equal(new Set(created.map(item => item.id)).size, created.length);
+  assert.deepEqual(created.map(item => item.task_id), created.map(item => item.id));
+});
+
+test("new timesheets do not reuse a deleted highest ID", async () => {
   const created = await entry("alice");
   assert.equal(created.task_id, created.id);
-  const workerSource = await readFile(new URL("./index.js", import.meta.url), "utf8");
-  assert.match(workerSource, /await db\.batch\(statements\)/);
-  assert.match(workerSource, /UPDATE timesheets SET task_id = id WHERE id = last_insert_rowid\(\)/);
+  assert.equal((await request(`/api/timesheets/${created.id}`, { method: "DELETE", headers: headers("alice", "test-token") })).status, 204);
+  const next = await entry("alice");
+  assert.ok(next.id > created.id);
+  assert.equal(next.task_id, next.id);
 });
 
 test("repo is recorded and filters timesheets", async () => {
@@ -192,6 +199,19 @@ test("patch splits tokens by agent", async () => {
   assert.equal(updated.body.tokens_input, 10);
   assert.equal(updated.body.tokens_output, 20);
   assert.equal(updated.body.tokens_by_agent.length, 2);
+});
+
+test("unsafe aggregate token totals roll back the whole patch", async () => {
+  const created = await entry("alice");
+  const path = `/api/timesheets/${created.id}`;
+  const auth = headers("alice", "test-token");
+  const patch = body => request(path, { method: "PATCH", headers: auth, body });
+  const atLimit = await patch({ tokens_by_agent: { alice: { input: Number.MAX_SAFE_INTEGER - 1 }, bob: { input: 1 } }, description: "safe" });
+  assert.equal(atLimit.status, 200);
+  assert.equal(atLimit.body.tokens_input, Number.MAX_SAFE_INTEGER);
+  const rejected = await patch({ tokens_by_agent: { bob: { input: 3 } }, description: "overflow", end_reason: "paused" });
+  assert.equal(rejected.status, 400);
+  assert.deepEqual((await request(path, { headers: auth })).body, atLimit.body);
 });
 
 test("seed includes documented projects", async () => {

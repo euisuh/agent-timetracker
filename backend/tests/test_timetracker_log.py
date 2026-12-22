@@ -138,6 +138,8 @@ def test_end_reason_lifecycle_payloads_let_backend_set_utc_timestamps(monkeypatc
             return [{"id": 1, "name": "project"}]
         if path == "/api/activities":
             return [{"id": 2, "name": "Assigned Task"}]
+        if method == "GET":
+            return {"id": int(path.rsplit('/', 1)[1]), "user_id": 2, "begin": "2026-10-13T00:00:00Z"}
         mutations.append((method, path, profile, body))
         return {"id": 3}
 
@@ -154,8 +156,8 @@ def test_end_reason_lifecycle_payloads_let_backend_set_utc_timestamps(monkeypatc
             "model",
             {"project": 1, "activity": 2, "description": "task"},
         ),
-        ("PATCH", "/api/timesheets/3", "model", {"end_reason": "done"}),
-        ("PATCH", "/api/timesheets/4", "model", {"end_reason": "paused"}),
+        ("PATCH", "/api/timesheets/3", "model", {"identity": "2:3:2026-10-13T00:00:00Z", "end_reason": "done"}),
+        ("PATCH", "/api/timesheets/4", "model", {"identity": "2:4:2026-10-13T00:00:00Z", "end_reason": "paused"}),
     ]
 
 
@@ -164,12 +166,15 @@ def test_resume_by_id_posts_resume_of(monkeypatch):
     monkeypatch.setattr(
         timetracker_log,
         "_request",
-        lambda method, path, agent, body=None: calls.append((method, path, agent, body)) or {"id": 8},
+        lambda method, path, agent, body=None: calls.append((method, path, agent, body)) or ({"id": 7, "user_id": 2, "begin": "2026-10-13T00:00:00Z"} if method == "GET" else {"id": 8}),
     )
 
     assert timetracker_log.resume_task("model", 7) == 8
 
-    assert calls == [("POST", "/api/timesheets", "model", {"resume_of": 7})]
+    assert calls == [
+        ("GET", "/api/timesheets/7", "model", None),
+        ("POST", "/api/timesheets", "model", {"resume_of": 7, "identity": "2:7:2026-10-13T00:00:00Z"}),
+    ]
 
 
 def test_legacy_resume_links_newest_paused_task(monkeypatch):
@@ -182,7 +187,7 @@ def test_legacy_resume_links_newest_paused_task(monkeypatch):
                 {"id": 3, "description": "task", "end_reason": "paused"},
                 {"id": 4, "description": "other", "end_reason": "paused"},
                 {"id": 5, "description": "task", "end_reason": "done"},
-                {"id": 6, "description": "task", "end_reason": "paused"},
+                {"id": 6, "user_id": 2, "begin": "2026-10-13T00:00:00Z", "description": "task", "end_reason": "paused"},
             ]
         return {"id": 8}
 
@@ -192,7 +197,7 @@ def test_legacy_resume_links_newest_paused_task(monkeypatch):
 
     assert calls == [
         ("GET", "/api/timesheets?project=project", "model", None),
-        ("POST", "/api/timesheets", "model", {"resume_of": 6}),
+        ("POST", "/api/timesheets", "model", {"resume_of": 6, "identity": "2:6:2026-10-13T00:00:00Z"}),
     ]
 
 
@@ -329,15 +334,15 @@ def test_end_and_pause_work_dir_patch_repo(monkeypatch):
     monkeypatch.setattr(
         timetracker_log,
         "_request",
-        lambda method, path, agent, body=None: calls.append((method, path, agent, body)),
+        lambda method, path, agent, body=None: {"id": int(path.rsplit('/', 1)[1]), "user_id": 2, "begin": "2026-10-13T00:00:00Z"} if method == "GET" else calls.append((method, path, agent, body)),
     )
 
     timetracker_log.end_task("model", 3, work_dir="/work")
     timetracker_log.pause_task("model", 4, work_dir="/work")
 
     assert calls == [
-        ("PATCH", "/api/timesheets/3", "model", {"end_reason": "done", "repo": "work-repo"}),
-        ("PATCH", "/api/timesheets/4", "model", {"end_reason": "paused", "repo": "work-repo"}),
+        ("PATCH", "/api/timesheets/3", "model", {"identity": "2:3:2026-10-13T00:00:00Z", "end_reason": "done", "repo": "work-repo"}),
+        ("PATCH", "/api/timesheets/4", "model", {"identity": "2:4:2026-10-13T00:00:00Z", "end_reason": "paused", "repo": "work-repo"}),
     ]
 
 
@@ -363,7 +368,7 @@ def test_end_task_sends_tokens(monkeypatch):
     monkeypatch.setattr(
         timetracker_log,
         "_request",
-        lambda method, path, agent, body=None: calls.append(
+        lambda method, path, agent, body=None: {"id": int(path.rsplit('/', 1)[1]), "user_id": 2, "begin": "2026-10-13T00:00:00Z"} if method == "GET" else calls.append(
             (method, path, agent, body)
         ),
     )
@@ -375,7 +380,7 @@ def test_end_task_sends_tokens(monkeypatch):
             "PATCH",
             "/api/timesheets/3",
             "model",
-            {"end_reason": "done", "tokens": {"input": 10, "output": 5}},
+            {"identity": "2:3:2026-10-13T00:00:00Z", "end_reason": "done", "tokens": {"input": 10, "output": 5}},
         )
     ]
 
@@ -385,7 +390,7 @@ def test_end_task_sends_tokens_by_agent(monkeypatch):
     monkeypatch.setattr(
         timetracker_log,
         "_request",
-        lambda method, path, agent, body=None: calls.append(
+        lambda method, path, agent, body=None: {"id": int(path.rsplit('/', 1)[1]), "user_id": 2, "begin": "2026-10-13T00:00:00Z"} if method == "GET" else calls.append(
             (method, path, agent, body)
         ),
     )
@@ -405,7 +410,7 @@ def test_end_task_sends_tokens_by_agent(monkeypatch):
             "/api/timesheets/3",
             "claude",
             {
-                "end_reason": "done",
+                "identity": "2:3:2026-10-13T00:00:00Z", "end_reason": "done",
                 "tokens_by_agent": {
                     "agent-claude-code": {"input": 10},
                     "agent-codex": {"reasoning": 40},
@@ -852,7 +857,7 @@ def test_legacy_resume_keeps_unrelated_null_roots_and_owners_separate(monkeypatc
     def request(method, path, agent, body=None):
         if method == "GET":
             return [
-                {"id": 10, "user_id": 2, "task_id": None, "description": "task", "end_reason": "paused"},
+                {"id": 10, "begin": "2026-10-13T00:00:00Z", "user_id": 2, "task_id": None, "description": "task", "end_reason": "paused"},
                 {"id": 11, "user_id": 2, "task_id": None, "description": "other", "end_reason": "done"},
                 {"id": 12, "user_id": 3, "task_id": 10, "description": "other", "end_reason": "done"},
             ]
@@ -861,7 +866,7 @@ def test_legacy_resume_keeps_unrelated_null_roots_and_owners_separate(monkeypatc
 
     monkeypatch.setattr(timetracker_log, "_request", request)
     assert timetracker_log.resume_task("model", "project", "task") == 13
-    assert posts == [{"resume_of": 10}]
+    assert posts == [{"resume_of": 10, "identity": "2:10:2026-10-13T00:00:00Z"}]
 
 
 def test_legacy_resume_rejects_a_null_root_that_already_continued(monkeypatch):

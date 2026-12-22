@@ -13,7 +13,7 @@ def calls(monkeypatch):
             return [{'id': 4, 'name': 'etc'}]
         if path == '/api/activities':
             return [{'id': 2, 'name': 'implement'}]
-        return {'id': 17}
+        return {'id': 17, 'user_id': 2, 'begin': '2026-10-13T00:00:00Z'}
 
     monkeypatch.setattr(timetracker_log, '_request', request)
     monkeypatch.setattr(timetracker_log, '_repo_name', lambda _: 'example')
@@ -57,4 +57,7 @@ def test_cli_rejects_invalid_purpose_before_requests(monkeypatch):
 
 def test_resume_keeps_inheritance_payload(calls):
     assert timetracker_log.resume_task('model', 17) == 17
-    assert calls == [('POST', '/api/timesheets', 'model', {'resume_of': 17})]
+    assert calls == [
+        ('GET', '/api/timesheets/17', 'model', None),
+        ('POST', '/api/timesheets', 'model', {'resume_of': 17, 'identity': '2:17:2026-10-13T00:00:00Z'}),
+    ]

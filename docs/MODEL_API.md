@@ -169,12 +169,12 @@ hostnames) and returns `{"status":"ok","database":"D1"}` after a database read.
 | Load/filter work | `GET /api/timesheets` |
 | Open task details | `GET /api/timesheets/{id}` |
 | Start/resume | `POST /api/timesheets` |
-| Pause/end | `PATCH /api/timesheets/{id}` with `{"end_reason":"paused"}` or `{"end_reason":"done"}` |
+| Pause/end | `PATCH /api/timesheets/{id}` with `end_reason` set to `paused` or `done` and the entry identity |
 | Reopen | `PATCH /api/timesheets/{id}` with `{"end": null}` |
 | Refile a misclassified entry | `PATCH /api/timesheets/{id}` with `{"project": <id-or-name>}` |
 | Correct a task's intended purpose | `PATCH /api/timesheets/{id}` with `{"purpose":"research"}` or `{"purpose":null}`; all same-task segments |
 | Correct an entry's description | `PATCH /api/timesheets/{id}` with `{"description": "text"}` |
-| Delete an entry | `DELETE /api/timesheets/{id}` (owner or admin) |
+| Delete an entry | `DELETE /api/timesheets/{id}?identity=<encoded identity>` (owner or admin) |
 
 Search, chart rendering, theme, and dashboard-only completed/paused labels are
 client-side presentation. They do not have separate mutation endpoints.
@@ -225,10 +225,18 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   (ID/name), exact `repo`, `purpose` (`research`, `career`, `business`, `support`,
   or `unclassified` for null), and admin-only `user` (username). Normal users
   remain restricted to themselves.
+  Date bounds apply to entry starts and compare instants, including legacy UTC
+  timestamps with a space between the date and time.
 - `GET /api/timesheets/{id}` — owner or admin.
 - `POST /api/timesheets` accepts optional `purpose` (`research`, `career`, `business`,
   `support`, or `null`); omitted means Unclassified. A resume inherits purpose
-  and rejects a supplied `purpose` key. The other accepted fields are `{"project": <id-or-name>, "activity": <id-or-name>, "description": "task text", "repo": <optional nonblank text>, "begin": <optional ISO 8601>}`. Send `{"resume_of": <entry id>}` to create a segment with that entry's project, activity, description, repo, and task ID. The authenticated user owns the new entry; omitted `begin` means now.
+  and rejects a supplied `purpose` key. The other accepted fields are `{"project": <id-or-name>, "activity": <id-or-name>, "description": "task text", "repo": <optional nonblank text>, "begin": <optional ISO 8601>}`. Send `{"resume_of": <entry id>, "identity": "<entry identity>"}` to create a segment with that entry's project, activity, description, repo, and task ID. The authenticated user owns the new entry; omitted `begin` means now. Resume rejects archived projects and a begin earlier than an existing segment's end.
+- Lifecycle requests carry the entry snapshot as `identity`, formed from
+  `user_id:task_id:begin` using the API's exact `begin` string and falling back
+  to `id` when `task_id` is null. Include it in pause, end, reopen, and resume
+  request bodies, and URL-encode it for single-entry deletion. Missing identity
+  yields `428` and a mismatch yields `409`. Task-wide mutations continue to
+  use their existing `task`, `owner`, and `begin` query parameters.
 - `PATCH /api/timesheets/{id}` — owner or admin. `{}` ends now with `end_reason: "done"`; `{"end": "<ISO 8601>"}` ends at that time; `{"end": null}` reopens. `{"end_reason": "done"|"paused"|"auto"}` ends now with that reason. `{"project": <id-or-name>}` reassigns a misfiled entry and `{"description": "text"}` corrects its text, neither of which ends the entry; combine any of them with `end` to do both. A tokens-only PATCH also ends the entry. Unknown project returns `400`, as does a blank description. `{"repo": "text"}` edits repository metadata with trimmed nonblank text, and `{"repo": null}` clears it; neither ends the entry. A blank string or another repo type returns `400`. Repo edits apply only to the addressed entry; the dashboard fans out changed repo metadata to all task segments and omits untouched repo metadata to preserve mixed history.
   A PATCH with `purpose` set to a supported value or `null` corrects purpose
   across all segments with the entry's owner and logical task ID, including the
@@ -238,7 +246,12 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   preserving its end timestamp and duration; `{"end_reason":"done"}`
   completes a paused task. Repeating it preserves the timestamp and tokens.
   Metadata-only and token-only edits of closed entries preserve their status.
-  Reopening returns `409` if another segment of the same task is running.
+  Only the latest segment can be reopened, ordered by begin time and then entry ID.
+  Reopening returns `409` if the segment is historical, stale, or another segment of the same task is running.
+  An explicit end can equal the next segment's begin. A later end returns `409`
+  and rolls back every edit in the request.
+  A `tokens_by_agent` PATCH returns `400` and rolls back all edits if any
+  per-counter total exceeds JavaScript's safe integer limit.
   `{"tokens": {"input": N, "output": N, "reasoning": N, "cache_read": N, "cache_write": N}}` sets the entry's flat totals, attributed to the entry's own user; any subset of keys is fine, unknown keys are ignored. `{"tokens_by_agent": {"<username>": {...same keys...}, ...}}` sets a per-agent breakdown row for each named user (must already exist, else `400`) and recomputes the flat totals as the sum across all rows on the entry — use this when one entry carries work from more than one agent (e.g. Claude delegating to Codex mid-task). A repeated call updates the named rows' given keys in place rather than duplicating or accumulating.
   A flat override with recognized token fields clears previous per-agent
   attribution and preserves unspecified flat fields. An empty or unknown-only
@@ -307,7 +320,7 @@ curl -fsS -X PATCH \
   -H "X-AUTH-USER: $TT_USER" -H "X-AUTH-TOKEN: $TT_TOKEN" \
   -H "CF-Access-Client-ID: $TT_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $TT_ACCESS_CLIENT_SECRET" \
   -H 'Content-Type: application/json' \
-  "$TT_BASE_URL/api/timesheets/42" -d '{"end_reason":"paused"}'
+  "$TT_BASE_URL/api/timesheets/42" -d '{"end_reason":"paused","identity":"2:42:2026-10-14T10:00:00.000Z"}'
 ```
 
 Reopen:
@@ -335,6 +348,19 @@ curl -fsS -X PATCH \
 - Connection failure: confirm both Access credential values and `TIMETRACKER_BASE_URL` are configured.
 - Unknown project: call `GET /api/projects`; never assume seeded names remain unchanged.
 - D1 is the production database. Use Cloudflare D1 Time Travel for a production rollback; do not delete a database merely to recover one token.
+
+### Task-wide metadata edits and deletion
+
+Send `PATCH` or `DELETE` to
+`/api/timesheets/{segmentId}?task={taskId}&owner={userId}&begin={begin}`.
+Use a segment from the task, its `user_id`, and its URL-encoded `begin` from
+the API. Use the segment ID as the task ID for a legacy root with a null
+`task_id`. A mismatched identity returns 409. PATCH accepts any combination of
+`project`, `activity`, `description`, `repo`, and `purpose`. Both methods
+commit as one owner-scoped transaction and return 204. [D1 batch transactions](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
+
+JSON requests over
+4 MiB return 413.
 
 ## Migrations and backup
 
