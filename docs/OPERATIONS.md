@@ -61,8 +61,9 @@ The backup runner uses Python 3 and its standard SQLite module to restore each
 export in memory. It compares the restored schema with the shipped migrations,
 including table constraints, indexes, triggers, and views. It
 checks SQLite integrity and foreign keys, and matches the restored counts and
-timesheet ID high-water mark against independent source queries taken before and
-after the export. A mismatch leaves existing backups in place. Reinstall the
+timesheet, project, and favorite ID high-water marks against independent source queries taken before and
+after the export. Retention removes expired archives directly inside the
+backup destination. A verification mismatch leaves existing backups in place. Reinstall the
 launchd job with `scripts/install-backup-job.sh` to deploy the updated verifier and
 its locked Wrangler dependencies. Apply pending migrations before running the
 updated scheduled job. Keep the pre-migration export separately.

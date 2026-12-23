@@ -326,16 +326,19 @@ async function listedTimesheets(url, db, user) {
     }
   }
   const after = url.searchParams.get("after");
+  const view = url.searchParams.get("view");
+  const task = url.searchParams.get("task");
+  const limit = url.searchParams.get("limit");
+  if (after == null && (view != null || task != null)) fail(400, "view and task require after");
+  if (limit != null && (after != null || !/^[1-9]\d*$/.test(limit) || Number(limit) > 250)) fail(400, "limit must be 1–250 and requires an unpaged request");
   if (after != null) {
     if (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) fail(400, "Invalid timesheet cursor");
     conditions.push("t.id > ?");
     values.push(Number(after));
-    const view = url.searchParams.get("view");
     const latest = (group) => `t.id = (SELECT segment.id FROM timesheets segment
       WHERE segment.user_id = t.user_id ${group}
       ORDER BY julianday(segment.begin) DESC, segment.id DESC LIMIT 1)`;
     const latestTask = latest("AND COALESCE(segment.task_id, segment.id) = COALESCE(t.task_id, t.id)");
-    const task = url.searchParams.get("task");
     if (task != null) {
       if (!/^[1-9]\d*$/.test(task) || !Number.isSafeInteger(Number(task))) fail(400, "Invalid task ID");
       conditions.push("COALESCE(t.task_id, t.id) = ?");
@@ -363,6 +366,11 @@ async function listedTimesheets(url, db, user) {
     return serializeTimesheets(await timesheetRows(db,
       `t.id IN (SELECT t.id FROM timesheets t WHERE ${conditions.join(" AND ")} ORDER BY t.id LIMIT 250)`, values));
   }
+  if (limit != null) {
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    return serializeTimesheets(await timesheetRows(db,
+      `t.id IN (SELECT t.id FROM timesheets t ${where} ORDER BY julianday(t.begin) DESC, t.id DESC LIMIT ?)`, [...values, Number(limit)]));
+  }
   return serializeTimesheets(await timesheetRows(db, conditions.join(" AND "), values));
 }
 
@@ -374,7 +382,10 @@ async function createProject(request, db) {
     const result = await query(db, "INSERT INTO customers (name) VALUES ('Internal')").run();
     customer = { id: result.meta.last_row_id };
   }
-  const result = await query(db, "INSERT INTO projects (name, customer_id) VALUES (?, ?)", name, customer.id).run();
+  const [result] = await db.batch([
+    query(db, "INSERT INTO projects (id, name, customer_id) VALUES ((SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM projects), 0)) + 1 FROM metadata_id_sequences WHERE name = 'projects'), ?, ?)", name, customer.id),
+    query(db, "UPDATE metadata_id_sequences SET last_id = (SELECT MAX(id) FROM projects) WHERE name = 'projects'"),
+  ]);
   return projectResponse(await first(db, "SELECT * FROM projects WHERE id = ?", result.meta.last_row_id));
 }
 
@@ -383,7 +394,10 @@ async function createRecommendedTask(request, db) {
   const description = requireText(payload, "description");
   if (!("project" in payload)) fail(400, "project is required");
   const project = await findNamed(db, "projects", payload.project, "project");
-  const result = await query(db, "INSERT INTO recommended_tasks (project_id, description, created_at) VALUES (?, ?, ?)", project.id, description, new Date().toISOString()).run();
+  const [result] = await db.batch([
+    query(db, "INSERT INTO recommended_tasks (id, project_id, description, created_at) VALUES ((SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM recommended_tasks), 0)) + 1 FROM metadata_id_sequences WHERE name = 'recommended_tasks'), ?, ?, ?)", project.id, description, new Date().toISOString()),
+    query(db, "UPDATE metadata_id_sequences SET last_id = (SELECT MAX(id) FROM recommended_tasks) WHERE name = 'recommended_tasks'"),
+  ]);
   const task = await first(db, "SELECT * FROM recommended_tasks WHERE id = ?", result.meta.last_row_id);
   return { ...task, created_at: outputDate(task.created_at) };
 }
@@ -621,7 +635,7 @@ async function patchTimesheet(request, db, env, user, entryId) {
     // A concurrent end may have committed since the read; keep the first end.
     statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ? WHERE id = ? AND end IS NULL", end, payload.end_reason ?? "done", entryId));
   } else if ("end_reason" in payload) {
-    statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ?", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
+    statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ? AND auto_closed = 0", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
   }
   if ("tokens_by_agent" in payload) {
     // Raise SQLite's integer overflow error inside the batch so all edits roll back.

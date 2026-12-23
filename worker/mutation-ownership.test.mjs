@@ -410,3 +410,80 @@ test("last-seen uses the owner and begin index without sorting owner history", a
     assert.ok(!plan.some(step => step.includes("TEMP B-TREE FOR") && step.includes("ORDER BY")), plan.join("\n"));
   } finally { db.sqlite.close(); }
 });
+
+test("an implicit end after a sweep preserves the estimate and attention status", async () => {
+  const db = database();
+  try {
+    const begin = new Date(Date.now() - 24 * 3_600_000).toISOString();
+    db.sqlite.prepare("UPDATE timesheets SET begin = ?, end = NULL, end_reason = NULL").run(begin);
+    const jobs = [];
+    await worker.scheduled({}, { DB: db }, { waitUntil: job => jobs.push(job) });
+    await Promise.all(jobs);
+    const swept = db.sqlite.prepare("SELECT end FROM timesheets").get();
+    assert.ok(swept.end);
+    const identity = `2:42:${begin}`;
+    const ended = await mutation(db, "PATCH", { end_reason: "done", identity });
+    assert.equal(ended.status, 200);
+    const entry = await ended.json();
+    assert.equal(entry.auto_closed, true);
+    assert.equal(entry.end_reason, "auto");
+    assert.equal(entry.end, swept.end);
+
+    const attention = await worker.fetch(new Request("https://time-api.example.com/api/timesheets?after=0&view=attention", {
+      headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+    }), { DB: db });
+    assert.deepEqual((await attention.json()).map(item => item.id), [42]);
+
+    const corrected = await mutation(db, "PATCH", { end_reason: "done", end: new Date().toISOString(), identity });
+    assert.equal(corrected.status, 200);
+    const correctedEntry = await corrected.json();
+    assert.equal(correctedEntry.auto_closed, false);
+    assert.equal(correctedEntry.end_reason, "done");
+  } finally { db.sqlite.close(); }
+});
+
+test("limited history picks newest starts and validates pagination parameters", async () => {
+  const db = database();
+  try {
+    db.sqlite.exec(`INSERT INTO timesheets (id, user_id, project_id, activity_id, repo, description, begin)
+      VALUES (51, 2, 1, 1, 'recent', 'task', '2026-02-01T02:00:00Z'),
+             (52, 2, 1, 1, 'recent', 'task', '2026-02-01T02:00:00Z'),
+             (53, 2, 1, 1, 'recent', 'task', '2026-02-01T01:00:00Z');`);
+    const list = query => worker.fetch(new Request(`https://time-api.example.com/api/timesheets?${query}`, {
+      headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+    }), { DB: db });
+    const latest = await list("repo=recent&limit=1");
+    assert.equal(latest.status, 200);
+    assert.deepEqual((await latest.json()).map(item => item.id), [52]);
+    for (const query of ["task=1", "view=attention", "limit=0", "limit=251", "limit=1&after=0"]) {
+      assert.equal((await list(query)).status, 400);
+    }
+  } finally { db.sqlite.close(); }
+});
+
+test("stale project and favorite IDs cannot delete replacements", async () => {
+  const db = database();
+  try {
+    db.sqlite.exec("UPDATE users SET role = 'admin' WHERE id = 2");
+    const headers = { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" };
+    const request = (path, method, body) => {
+      const options = { method, headers };
+      if (body) options.body = JSON.stringify(body);
+      return worker.fetch(new Request(`https://time-api.example.com/api/${path}`, options), { DB: db });
+    };
+    for (const [resource, first, second] of [
+      ["projects", { name: "old" }, { name: "new" }],
+      ["recommended-tasks", { project: "etc", description: "old" }, { project: "etc", description: "new" }],
+    ]) {
+      const original = await request(resource, "POST", first);
+      assert.equal(original.status, 200);
+      const id = (await original.json()).id;
+      const stale = `${resource}/${id}`;
+      assert.equal((await request(stale, "DELETE")).status, 204);
+      const replacement = await request(resource, "POST", second);
+      assert.equal(replacement.status, 200);
+      assert.ok((await replacement.json()).id > id);
+      assert.equal((await request(stale, "DELETE")).status, 404);
+    }
+  } finally { db.sqlite.close(); }
+});

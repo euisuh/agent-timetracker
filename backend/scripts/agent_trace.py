@@ -110,6 +110,8 @@ def otlp_trace(report):
             span.update(startTimeUnixNano=str(origin), endTimeUnixNano=str(end))
             span["attributes"].extend({"key": key, "value": {"intValue": str(value)}} for key, value in totals.items())
         else:
+            if not claude and observed and observed[-1]["name"] == "Started":
+                span["endTimeUnixNano"] = str(end)
             span["parentSpanId"] = f"{parent:016x}"
         result.append(span)
     return {"resourceSpans": [
@@ -121,6 +123,7 @@ def otlp_trace(report):
 def claude_trace(transcript):
     children = sorted(transcript.with_suffix("").joinpath("subagents").glob("*.jsonl"))
     threads, responses = [], {}
+    unresolved = set()
     remaining = MAX_TOTAL_BYTES
     if len(children) >= MAX_THREADS:
         raise ClaudeCoverageError("thread_limit")
@@ -135,27 +138,35 @@ def claude_trace(transcript):
                 if row.get("type") != "assistant":
                     continue
                 message = row["message"]
+                message_id = message["id"]
+                if not isinstance(message_id, str) or not message_id:
+                    raise ClaudeCoverageError("invalid_response")
+                key = (label, message_id)
                 usage = message.get("usage")
                 if usage is None:
+                    if key not in responses:
+                        unresolved.add(key)
+                        if len(unresolved) + len(responses) > 10_000:
+                            raise ClaudeCoverageError("trace_limit")
                     continue
                 if not isinstance(usage, dict) or not any(field in usage for field in CLAUDE_COUNTERS.values()):
                     raise ClaudeCoverageError("invalid_response")
                 stamp = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
                 counts = {key: usage[field] for key, field in CLAUDE_COUNTERS.items() if field in usage}
-                if stamp.utcoffset() is None or not isinstance(message["id"], str) or not message["id"] or any(
+                if stamp.utcoffset() is None or any(
                     not safe_integer(value) for value in counts.values()
                 ):
                     raise ClaudeCoverageError("invalid_response")
                 # Streaming snapshots may omit counters supplied by earlier updates.
-                key = (label, message["id"])
+                unresolved.discard(key)
                 first, previous_counts = responses.get(key, (stamp, {}))
                 previous_counts.update(counts)
                 responses[key] = (min(first, stamp), previous_counts)
-                if len(responses) > 10_000:
+                if len(unresolved) + len(responses) > 10_000:
                     raise ClaudeCoverageError("trace_limit")
     if not responses:
         return {"coverage_reason": "no_usage"}
-    if any(not {"input", "output"} <= counts.keys() for _, counts in responses.values()):
+    if unresolved or any(not {"input", "output"} <= counts.keys() for _, counts in responses.values()):
         raise ClaudeCoverageError("incomplete_usage")
     start = min(stamp for stamp, _ in responses.values())
     events = [

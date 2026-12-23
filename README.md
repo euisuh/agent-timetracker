@@ -117,7 +117,11 @@ agent-trace benchmark scripts/demo/delegation-runs.json
 Open `trace-viewer/trace.html` and select a JSON export. Codex exports the latest
 supported native turn. Claude exports recorded assistant responses from the
 selected session and its adjacent `subagents` transcripts. Both use relative
-times and numeric thread labels. The viewer works offline.
+times and numeric thread labels. The viewer works offline. Load an optional
+second JSON file to compare the last observed event time, thread count, and
+event count side by side. Request and token deltas appear when both exports
+report complete coverage and use the same counter format. Change is the
+comparison value minus the first trace's value.
 
 Successful CLI exports carry `schema_version: 1`. Before sharing an export,
 run `agent-trace verify` to check its fields, thread references, fixed event
@@ -128,7 +132,8 @@ recipients. The viewer also opens older unversioned exports.
 span per thread, linked to its delegation parent. The root span carries the
 trace's aggregate GenAI token counts. Relative times are preserved, with the
 last event placed at export time. The observed event range sets each child
-span's bounds. A thread without observations gets a zero-duration span at the
+span's bounds. A Codex child whose last event is `Started` extends to the
+trace boundary. A thread without observations gets a zero-duration span at the
 trace start. The CLI writes [OTLP/HTTP JSON](https://opentelemetry.io/docs/specs/otlp/)
 locally. To send it to a local Collector with its OTLP HTTP receiver enabled:
 

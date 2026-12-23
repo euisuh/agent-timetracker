@@ -17,7 +17,7 @@ cat > "$FAKE_WRANGLER" <<'EOF'
 set -eu
 if [ "$2" = execute ]; then
   if [ "${COUNT_ERROR:-0}" = 1 ]; then exit 1; fi
-  printf '[{"success":true,"results":[{"activities":8,"customers":1,"projects":4,"recommended_tasks":0,"timesheet_tokens":0,"timesheets":%s,"users":0,"timesheet_id_sequence":1,"last_id":0}]}]\n' "${SOURCE_TIMESHEETS:-0}"
+  printf '[{"success":true,"results":[{"activities":8,"customers":1,"projects":4,"recommended_tasks":0,"timesheet_tokens":0,"timesheets":%s,"users":0,"timesheet_id_sequence":1,"last_id":0,"metadata_id_sequences":2,"projects_last_id":4,"recommended_tasks_last_id":0}]}]\n' "${SOURCE_TIMESHEETS:-0}"
   exit 0
 fi
 OUT=""
@@ -80,6 +80,11 @@ if python3 scripts/verify-d1-backup.py "$TEST_ROOT/stale-sequence.sql" > "$TEST_
 grep -q 'invalid timesheet ID sequence' "$TEST_ROOT/sequence-error"
 printf '\nUPDATE timesheet_id_sequence SET last_id = 2;\n' >> "$TEST_ROOT/stale-sequence.sql"
 python3 scripts/verify-d1-backup.py "$TEST_ROOT/stale-sequence.sql"
+
+cp "$EXPORT" "$TEST_ROOT/stale-project-sequence.sql"
+printf '\nUPDATE metadata_id_sequences SET last_id = 0 WHERE name = "projects";\n' >> "$TEST_ROOT/stale-project-sequence.sql"
+if python3 scripts/verify-d1-backup.py "$TEST_ROOT/stale-project-sequence.sql" > "$TEST_ROOT/sequence-error" 2>&1; then exit 1; fi
+grep -q 'invalid projects ID sequence' "$TEST_ROOT/sequence-error"
 
 for object in \
   "CREATE TRIGGER extra AFTER INSERT ON timesheets BEGIN SELECT 1; END;" \
@@ -211,7 +216,9 @@ printf 'foreign' > "$COLLISION_DEST/.attempt.other/x"
 printf 'unrelated' > "$COLLISION_DEST/unrelated.txt"
 OLD="$COLLISION_DEST/timetracker-old.sql"
 printf 'CREATE TABLE timesheets (id TEXT);\n' > "$OLD"
-touch -t 202001010000 "$OLD"
+NESTED="$COLLISION_DEST/.attempt.other/timetracker-nested.sql"
+printf 'nested archive' > "$NESTED"
+touch -t 202001010000 "$OLD" "$NESTED"
 for MODE in FAIL_EXPORT TRUNCATED_EXPORT BAD_REFERENCE OLD_SCHEMA SOURCE_TIMESHEETS COUNT_ERROR; do
   if env "$MODE=1" sh scripts/backup-d1.sh "$COLLISION_DEST" >/dev/null 2>&1; then exit 1; fi
   [ -f "$OLD" ]
@@ -234,3 +241,5 @@ PRIVATE_EXPORT=$(find "$PRIVATE_DEST" -name 'timetracker-*.sql' -type f)
 [ "$(ls -ld "$PRIVATE_EXPORT" | cut -c1-10)" = -rw------- ]
 
 echo 'backup tests passed'
+
+[ "$(cat "$NESTED")" = "nested archive" ]

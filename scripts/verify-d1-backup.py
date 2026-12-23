@@ -11,7 +11,7 @@ import time
 
 REQUIRED_TABLES = (
     "activities", "customers", "projects", "recommended_tasks",
-    "timesheet_tokens", "timesheets", "users", "timesheet_id_sequence",
+    "timesheet_tokens", "timesheets", "users", "timesheet_id_sequence", "metadata_id_sequences",
 )
 
 
@@ -101,7 +101,15 @@ def verify(path, migrations):
             raise ValueError("invalid timesheet ID sequence")
         counts = {table: db.execute(f"SELECT count(*) FROM main.{table}").fetchone()[0]
                   for table in REQUIRED_TABLES}
-        return {**counts, "last_id": sequence[0][1]}
+        metadata = dict(db.execute("SELECT name, last_id FROM main.metadata_id_sequences"))
+        for name in ("projects", "recommended_tasks"):
+            last_id = metadata.get(name)
+            highest = db.execute(f"SELECT COALESCE(MAX(id), 0) FROM main.{name}").fetchone()[0]
+            if type(last_id) is not int or last_id < highest:
+                raise ValueError(f"invalid {name} ID sequence")
+        return {**counts, "last_id": sequence[0][1],
+                "projects_last_id": metadata["projects"],
+                "recommended_tasks_last_id": metadata["recommended_tasks"]}
 
 
 def main():

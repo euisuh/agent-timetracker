@@ -180,7 +180,7 @@ def _warn_misclassification(agent: str, project: str, project_id: int, repo: str
     if repo is None:
         return
     try:
-        entries = _request("GET", f"/api/timesheets?{urlencode({'repo': repo})}", agent)[-20:]
+        entries = _request("GET", f"/api/timesheets?{urlencode({'repo': repo, 'limit': 20})}", agent)
     except Exception:
         return
     counts = {}
@@ -630,6 +630,12 @@ def pause_task(agent: str, entry_id: int, tokens_by_agent: dict | None = None, w
     _request("PATCH", path, agent, body)
 
 
+def _segment_order(entry):
+    begin = entry.get("begin")
+    stamp = datetime.fromisoformat(begin.replace("Z", "+00:00")) if begin else datetime.min
+    return stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp, entry["id"]
+
+
 def resume_task(agent: str, entry_id_or_project: int | str, task_name: str | None = None, kind: str = "Assigned Task", work_dir: str | None = None, native: bool = False) -> int:
     """Continue a paused task by entry ID, or use the legacy project and task
     name form. Resuming does not count as a new human-assigned task."""
@@ -640,14 +646,15 @@ def resume_task(agent: str, entry_id_or_project: int | str, task_name: str | Non
         latest = {}
         for entry in entries:
             key = (entry.get("user_id"), entry.get("task_id") if entry.get("task_id") is not None else entry["id"])
-            latest[key] = max(entry["id"], latest.get(key, 0))
+            order = _segment_order(entry)
+            latest[key] = max(order, latest.get(key, order))
         paused = [
             entry for entry in entries
             if entry.get("description") == task_name and entry.get("end_reason") == "paused"
-            and latest[(entry.get("user_id"), entry.get("task_id") if entry.get("task_id") is not None else entry["id"])] == entry["id"]
+            and latest[(entry.get("user_id"), entry.get("task_id") if entry.get("task_id") is not None else entry["id"])] == _segment_order(entry)
         ]
         if paused:
-            source = max(paused, key=lambda entry: entry["id"])
+            source = max(paused, key=_segment_order)
             entry = _post_entry(agent, {"resume_of": source["id"], "identity": _entry_identity(source)}, native)
             return entry["id"]
         print("note: no matching paused task; starting new entry", file=sys.stderr)
@@ -677,7 +684,7 @@ def status_report(profile: str, days: int = 7, repo: str | None = None, now: dat
     latest = {}
     for entry in entries:
         key = (entry.get("user_id"), "task" if entry.get("task_id") is not None else "entry", entry.get("task_id") if entry.get("task_id") is not None else entry["id"])
-        if key not in latest or entry["id"] > latest[key]["id"]:
+        if key not in latest or _segment_order(entry) > _segment_order(latest[key]):
             latest[key] = entry
     running = sorted((entry for entry in entries if entry.get("end") is None), key=lambda entry: entry["id"])
     fields = ("input", "output", "reasoning", "cache_read", "cache_write")

@@ -158,3 +158,39 @@ def test_verification_rejects_invalid_timelines(tmp_path, exchange_report):
         assert run_trace("verify", path).returncode == 1
         exported = run_trace("otlp", path)
         assert exported.returncode == 1 and exported.stdout == ""
+
+
+def test_claude_rejects_missing_usage_for_a_distinct_response(tmp_path):
+    transcript = tmp_path / "session.jsonl"
+
+    def response(message):
+        return json.dumps({"type": "assistant", "timestamp": "2026-12-01T10:00:00Z", "message": message})
+
+    missing = response({"id": "streamed"})
+    complete = response({"id": "streamed", "usage": {"input_tokens": 1, "output_tokens": 2}})
+    unresolved = response({"id": "other"})
+    transcript.write_text("\n".join([missing, complete, missing, unresolved]))
+    rejected = run_trace("claude", transcript)
+    assert rejected.returncode == 1
+    assert json.loads(rejected.stdout) == {"coverage_reason": "incomplete_usage"}
+    transcript.write_text("\n".join([missing, complete, missing]))
+    accepted = run_trace("claude", transcript)
+    assert accepted.returncode == 0
+    assert json.loads(accepted.stdout)["request_count"] == 1
+
+
+def test_otlp_running_child_ends_at_trace_boundary(tmp_path):
+    exchange = tmp_path / "trace.json"
+    exchange.write_text(json.dumps({
+        "schema_version": 1, "coverage_reason": None, "request_count": 1,
+        "counter_format": "codex_response_exclusive_v1",
+        "counters": {"input": 1, "output": 2, "reasoning": 0, "cache_read": 0, "cache_write": 0},
+        "threads": [{"thread": 1, "parent": None}, {"thread": 2, "parent": 1}],
+        "events": [{"thread": 2, "event": "Started", "elapsed_ms": 20},
+                   {"thread": 1, "event": "Completed", "elapsed_ms": 100}],
+    }))
+    result = run_trace("otlp", exchange)
+    assert result.returncode == 0
+    root, child = json.loads(result.stdout)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    assert child["endTimeUnixNano"] == root["endTimeUnixNano"]
+    assert int(child["endTimeUnixNano"]) - int(child["startTimeUnixNano"]) == 80_000_000

@@ -239,7 +239,10 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   `view=last-seen` and `view=attention` reads ignore overlap bounds. They return
   the latest segment per owner and the latest segment of each running,
   paused or recently auto-closed task, respectively. All three views use the
-  same cursor and ownership rules.
+  same cursor and ownership rules. Requests with `view` or `task` require
+  `after`. For an unpaged sample, use `limit=1` through `limit=250` to select
+  the newest matching starts, breaking ties by ID. Responses retain ID order.
+  The CLI uses `repo=<name>&limit=20` when checking the project assignment.
 - `GET /api/timesheets/{id}` — owner or admin.
 - `POST /api/timesheets` accepts optional `purpose` (`research`, `career`, `business`,
   `support`, or `null`); omitted means Unclassified. A resume inherits purpose
@@ -293,7 +296,9 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
 - Stale open entries close at `begin + TIMETRACKER_STALE_HOURS` (deployed default 8; code fallback 2). The `*/15 * * * *` Worker cron
   performs the global sweep; starting an entry also sweeps that user's stale
   entries. GET is read-only. Responses mark closed entries with
-  `auto_closed: true` and `end_reason: "auto"`.
+  `auto_closed: true` and `end_reason: "auto"`. A later reason-only PATCH
+  preserves both fields and the estimated end. Supply an explicit `end` to
+  replace the estimate.
 
 Timesheet response:
 

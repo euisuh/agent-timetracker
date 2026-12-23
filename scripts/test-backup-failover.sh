@@ -17,7 +17,7 @@ printf '#!/bin/sh\nexit 0\n' > "$S/osascript"
 cat > "$S/wrangler" <<'EOF'
 #!/bin/sh
 if [ "$2" = execute ]; then
-  echo '[{"success":true,"results":[{"activities":8,"customers":1,"projects":4,"recommended_tasks":0,"timesheet_tokens":0,"timesheets":0,"users":0,"timesheet_id_sequence":1,"last_id":0}]}]'
+  echo '[{"success":true,"results":[{"activities":8,"customers":1,"projects":4,"recommended_tasks":0,"timesheet_tokens":0,"timesheets":0,"users":0,"timesheet_id_sequence":1,"last_id":0,"metadata_id_sequences":2,"projects_last_id":4,"recommended_tasks_last_id":0}]}]'
   exit 0
 fi
 echo x >> "$MARK"
