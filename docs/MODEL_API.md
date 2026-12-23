@@ -243,7 +243,7 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
 - `GET /api/timesheets/{id}` — owner or admin.
 - `POST /api/timesheets` accepts optional `purpose` (`research`, `career`, `business`,
   `support`, or `null`); omitted means Unclassified. A resume inherits purpose
-  and rejects a supplied `purpose` key. The other accepted fields are `{"project": <id-or-name>, "activity": <id-or-name>, "description": "task text", "repo": <optional nonblank text>, "begin": <optional ISO 8601>}`. Send `{"resume_of": <entry id>, "identity": "<entry identity>"}` to create a segment with that entry's project, activity, description, repo, and task ID. The authenticated user owns the new entry; omitted `begin` means now. Resume rejects archived projects and a begin earlier than an existing segment's end.
+  and rejects a supplied `purpose` key. The other accepted fields are `{"project": <id-or-name>, "activity": <id-or-name>, "description": "task text", "repo": <optional nonblank text>, "begin": <optional ISO 8601>}`. Send `{"resume_of": <entry id>, "identity": "<entry identity>"}` to create a segment with that entry's owner, project, activity, description, repo, and task ID. This applies to admin resumes as well. New tasks belong to the authenticated user. Omitted `begin` means now. Resume rejects archived projects and returns `409` if the task is already running or the proposed start precedes an existing segment's end.
 - Lifecycle requests carry the entry snapshot as `identity`, formed from
   `user_id:task_id:begin` using the API's exact `begin` string and falling back
   to `id` when `task_id` is null. Include it in pause, end, reopen, and resume

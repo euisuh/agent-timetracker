@@ -68,6 +68,16 @@ test('agentActivity splits working vs idle and counts agents per project once', 
   assert.equal(r.agents[2].last.description, 'f');
 });
 
+test('equal start times select the higher-ID running segment regardless of input order', () => {
+  const begin = '2026-01-01T00:00:00Z';
+  const [group] = groupIntoTasks([
+    { id: 2, task_id: 1, user_id: 1, begin, end: null },
+    { id: 1, task_id: 1, user_id: 1, begin, end: begin, end_reason: 'paused' },
+  ], { ownerScoped: true });
+  assert.deepEqual(group.segments.map(segment => segment.id), [1, 2]);
+  assert.equal(taskStatus(group), 'running');
+});
+
 test('groups pause/resume segments and totals duration', () => {
   const entries = [
     { task_id: 1, user_id: 1, project_id: 2, description: 'Task', begin: '2026-01-01T00:00:00Z', end: '2026-01-01T01:00:00Z' },

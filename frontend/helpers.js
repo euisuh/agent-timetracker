@@ -11,7 +11,7 @@ export function groupIntoTasks(entries, { ownerScoped = false } = {}) {
     map.get(key).segments.push(e);
   }
   return [...map.values()].map(t => {
-    t.segments.sort((a, b) => new Date(a.begin).getTime() - new Date(b.begin).getTime());
+    t.segments.sort((a, b) => Date.parse(a.begin) - Date.parse(b.begin) || a.id - b.id);
     const last = t.segments.at(-1);
     return { ...t, isRunning: last.end === null, firstBegin: t.segments[0].begin, lastEnd: last.end };
   }).sort((a, b) => new Date(b.firstBegin).getTime() - new Date(a.firstBegin).getTime());

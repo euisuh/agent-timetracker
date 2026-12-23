@@ -387,3 +387,26 @@ test("dashboard views resolve owner-scoped lifecycle outside the overlap window"
   assert.deepEqual(await list("view=attention"), [45]);
   assert.deepEqual(await list("view=last-seen"), [43]);
 });
+
+test("last-seen uses the owner and begin index without sorting owner history", async () => {
+  const db = database();
+  try {
+    const prepare = db.prepare.bind(db);
+    let plan;
+    db.prepare = sql => {
+      const statement = prepare(sql);
+      return { bind(...values) {
+        if (sql.includes("ORDER BY julianday(segment.begin) DESC, segment.id DESC LIMIT 1")) {
+          plan = db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values).map(row => row.detail);
+        }
+        return statement.bind(...values);
+      } };
+    };
+    const request = new Request("https://time-api.example.com/api/timesheets?after=0&view=last-seen", {
+      headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+    });
+    assert.equal((await worker.fetch(request, { DB: db })).status, 200);
+    assert.ok(plan.some(step => /SEARCH segment USING (COVERING )?INDEX timesheets_owner_begin\b/.test(step)), plan.join("\n"));
+    assert.ok(!plan.some(step => step.includes("TEMP B-TREE FOR") && step.includes("ORDER BY")), plan.join("\n"));
+  } finally { db.sqlite.close(); }
+});

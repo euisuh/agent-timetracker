@@ -5,6 +5,8 @@ design-handoff/sheets/
 .DS_Store
 .wrangler/
 node_modules/
+build/
+*.egg-info/
 etc/
 .claude/
 

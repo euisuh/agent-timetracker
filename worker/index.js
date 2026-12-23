@@ -402,12 +402,14 @@ async function createTimesheet(request, db, env, user) {
   const payload = await body(request);
   if ("resume_of" in payload && "purpose" in payload) fail(400, "Purpose cannot be supplied when resuming");
   const purpose = "purpose" in payload ? validPurpose(payload.purpose) : null;
-  await sweepStaleEntries(db, env, user.id);
   let source;
   if ("resume_of" in payload) {
     if (!isId(payload.resume_of)) fail(400, "Invalid resume_of");
     source = await ownedEntry(db, numberId(payload.resume_of), user, true);
     requireEntryIdentity(source, payload.identity);
+  }
+  await sweepStaleEntries(db, env, source?.user_id ?? user.id);
+  if (source) {
     if (await first(db, "SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL", source.user_id, source.task_id ?? source.id)) fail(409, "Task already has a running entry");
   }
   const description = source ? source.description : requireText(payload, "description");
@@ -425,15 +427,15 @@ async function createTimesheet(request, db, env, user) {
   const nextId = "(SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM timesheets), 0)) + 1 FROM timesheet_id_sequence)";
   const insert = source
     ? query(db, `INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, repo, purpose, begin)
-        SELECT ${nextId}, ?, source.project_id, source.activity_id, ?, source.description, source.repo, source.purpose, ?
+        SELECT ${nextId}, source.user_id, source.project_id, source.activity_id, ?, source.description, source.repo, source.purpose, ?
         FROM timesheets AS source JOIN projects ON projects.id = source.project_id
         WHERE source.id = ? AND source.user_id = ? AND COALESCE(source.task_id, source.id) = ? AND source.begin = ?
           AND projects.archived = 0
           AND NOT EXISTS (
             SELECT 1 FROM timesheets AS segment
-            WHERE segment.user_id IN (?, ?) AND COALESCE(segment.task_id, segment.id) = ?
+            WHERE segment.user_id = source.user_id AND COALESCE(segment.task_id, segment.id) = ?
               AND (segment.end IS NULL OR julianday(segment.end) > julianday(?))
-          )`, user.id, source.task_id ?? source.id, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.user_id, user.id, source.task_id ?? source.id, begin)
+          )`, source.task_id ?? source.id, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.task_id ?? source.id, begin)
     : query(db, `INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, repo, purpose, begin)
         SELECT ${nextId}, ?, id, ?, ${nextId}, ?, ?, ?, ? FROM projects WHERE id = ? AND archived = 0`,
       user.id, activity.id, description, repo, purpose, begin, project.id);

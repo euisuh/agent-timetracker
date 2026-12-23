@@ -25,7 +25,7 @@ backend/timetracker_log.py                                    worker/index.js   
 ```
 
 - `worker/` Cloudflare Worker (single file API, no framework). Serves the dashboard as static assets and the JSON API.
-- `migrations/` D1 schema, seven additive migrations.
+- `migrations/` D1 schema and indexes.
 - `frontend/` dashboard, no build step. Day/week/month timesheet, calendar, activity heatmaps, agents, reports, CSV export.
 - `backend/` the logging CLI agents called (`start`, `pause`, `resume`, `end`, `status`) and token collectors for each agent.
 - `scripts/` D1 backup job, browser end-to-end checks, and the local demo server.
@@ -109,6 +109,7 @@ no runtime dependencies or tracker account.
 agent-trace codex --thread THREAD_ID > codex-trace.json
 agent-trace claude /path/to/claude-session.jsonl > claude-trace.json
 agent-trace verify claude-trace.json
+agent-trace otlp claude-trace.json > trace-otlp.json
 agent-trace viewer ./trace-viewer
 agent-trace benchmark scripts/demo/delegation-runs.json
 ```
@@ -122,6 +123,19 @@ Successful CLI exports carry `schema_version: 1`. Before sharing an export,
 run `agent-trace verify` to check its fields, thread references, fixed event
 labels and numeric counters. Timing and token counts remain visible to
 recipients. The viewer also opens older unversioned exports.
+
+`otlp` accepts verified Codex and Claude exports and writes one OpenTelemetry
+span per thread, linked to its delegation parent. The root span carries the
+trace's aggregate GenAI token counts. Relative times are preserved, with the
+last event placed at export time. The observed event range sets each child
+span's bounds. A thread without observations gets a zero-duration span at the
+trace start. The CLI writes [OTLP/HTTP JSON](https://opentelemetry.io/docs/specs/otlp/)
+locally. To send it to a local Collector with its OTLP HTTP receiver enabled:
+
+```sh
+curl --fail-with-body -H 'Content-Type: application/json' \
+  --data-binary @trace-otlp.json http://localhost:4318/v1/traces
+```
 
 ## Docs
 

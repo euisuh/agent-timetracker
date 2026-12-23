@@ -95,15 +95,16 @@ test("an unrelated owner with the same task key does not prevent resume", async 
   } finally { db.sqlite.close(); }
 });
 
-test("admin resumes remain caller-owned and cannot duplicate the caller's running task", async () => {
+test("admin resumes stay with the task owner and reject another resume by either user", async () => {
   const db = database(() => {});
   try {
     db.sqlite.exec("INSERT INTO users(id,username,role,active,token_hash) VALUES(1,'admin','admin',1,'4c5dc9b7708905f77f5e5d16316b5dfb425e68cb326dcd55a860e90a7707031e')");
     const response = await resume(db, "admin");
     assert.equal(response.status, 200);
-    assert.equal((await response.json()).user_id, 1);
+    assert.equal((await response.json()).user_id, 2);
+    assert.equal((await resume(db)).status, 409);
     assert.equal((await resume(db, "admin")).status, 409);
-    assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS total FROM timesheets WHERE user_id=1 AND COALESCE(task_id,id)=42 AND end IS NULL").get().total, 1);
+    assert.deepEqual(db.sqlite.prepare("SELECT user_id FROM timesheets WHERE COALESCE(task_id,id)=42 AND end IS NULL").all().map(row => row.user_id), [2]);
   } finally { db.sqlite.close(); }
 });
 
