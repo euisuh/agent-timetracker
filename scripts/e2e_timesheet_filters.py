@@ -26,7 +26,7 @@ ENTRIES = [
 
 
 def fixture(page):
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=ENTRIES))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=ENTRIES))
 
 
 def check_combined_and_history(page):

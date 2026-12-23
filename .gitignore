@@ -12,3 +12,10 @@ etc/
 AGENTS.md
 CLAUDE.md
 HANDOFF*.md
+
+# Private exports and local credentials
+timetracker-*.sql
+.dev.vars
+.dev.vars.*
+.env
+.env.*

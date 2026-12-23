@@ -227,6 +227,13 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   remain restricted to themselves.
   Date bounds apply to entry starts and compare instants, including legacy UTC
   timestamps with a space between the date and time.
+  Start a paginated read with `after=0`. Each response is an array of up to 250
+  entries ordered by ID, with every token row for each entry. Pass the last ID
+  as `after` until a page has fewer than 250 entries. The lower
+  `overlap_from` bound defaults to 30 days ago. An optional `overlap_to` is
+  exclusive. Open entries and intervals crossing the lower bound are included,
+  as are zero-duration entries that start inside the window. To load a whole task,
+  use `task=<id>` with the cursor in place of the overlap bounds.
 - `GET /api/timesheets/{id}` — owner or admin.
 - `POST /api/timesheets` accepts optional `purpose` (`research`, `career`, `business`,
   `support`, or `null`); omitted means Unclassified. A resume inherits purpose

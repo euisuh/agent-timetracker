@@ -16,7 +16,7 @@ ARTIFACTS = Path("/tmp/timetracker-historical-lifecycle")
 def check_completed_resume(page):
     durations.fixture(page)
     rows = [dict(row) for row in durations.ENTRIES]
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=rows))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=rows))
     mutations = []
     def patch(route):
         mutations.append((urlsplit(route.request.url).path.rsplit('/', 1)[-1], route.request.post_data_json))
@@ -48,7 +48,7 @@ def check_completed_resume(page):
 def check_current_paused_target(page):
     durations.fixture(page)
     rows = [dict(row, end_reason="paused") if row['id'] == 102 else dict(row) for row in durations.ENTRIES]
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=rows))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=rows))
     posts = []
     def timesheets(route):
         if route.request.method == "POST":
@@ -56,7 +56,7 @@ def check_current_paused_target(page):
             route.fulfill(json={})
         else:
             route.fulfill(json=rows)
-    page.route("**/api/timesheets", timesheets)
+    page.route("**/api/timesheets{,?*}", timesheets)
     page.goto(f"{BASE}/#/?date=2026-10-13", wait_until="networkidle")
     # Recent pauses remain in global Live regardless of the historical window.
     row = page.locator(".live .trow[data-task-key='1:101']")

@@ -13,7 +13,7 @@ def check_calendar(page, width):
     rows = []
     for entry_id, start, end, owner in [(501, '09:00', '09:01', 1), (502, '09:02', '09:03', 1), (503, '09:00', '10:00', 2), (504, '09:30', '10:30', 2), (505, '11:00', '12:00', 1), (506, '23:57', '23:58', 1), (507, '23:59', '00:00', 1)]:
         rows.append(dict(id=entry_id, task_id=entry_id, user_id=owner, project_id=1, activity_id=2, repo='alpha', purpose='research', description=f'Calendar task {entry_id}', begin=f'2026-10-14T{start}:00Z', end=f"2026-10-{'15' if end == '00:00' else '14'}T{end}:00Z", end_reason='done'))
-    page.route('**/api/timesheets', lambda route: route.fulfill(json=rows))
+    page.route('**/api/timesheets{,?*}', lambda route: route.fulfill(json=rows))
     page.add_init_script("const OriginalDate=Date;window.Date=class extends OriginalDate{constructor(...args){super(...(args.length?args:['2026-10-15T12:00:00Z']));}static now(){return OriginalDate.parse('2026-10-15T12:00:00Z');}}")
     page.goto(f'{BASE}/#/calendar', wait_until='networkidle')
     expect(page.locator('.cal-block')).to_have_count(7)

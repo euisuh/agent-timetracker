@@ -24,7 +24,7 @@ def fixture(page, zero=False):
                      'begin': NOW.isoformat(),
                      'end': (NOW + timedelta(seconds=0 if zero else duration)).isoformat(),
                      'end_reason': 'done', 'tokens_input': 0 if zero else tokens})
-    page.route('**/api/timesheets', lambda route: route.fulfill(json=rows))
+    page.route('**/api/timesheets{,?*}', lambda route: route.fulfill(json=rows))
 
 
 def main():

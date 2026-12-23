@@ -518,13 +518,14 @@ def _auto_detect_tokens(agent: str, entry_id: int, work_dir: str | None = None) 
 
 def _auto_detect_agent_tokens(agent: str, entry_id: int, fetch) -> dict | None:
     """Shared codex/hermes path: look up the entry's begin time, hand
-    [begin, now] to `fetch` (a agent_tokens.codex_tokens/hermes_tokens
+    [begin, end or now] to `fetch` (a agent_tokens.codex_tokens/hermes_tokens
     partial), and return whatever usage it finds (or None on any failure —
     local session storage may simply not have this task's data)."""
     try:
         entry = _request("GET", f"/api/timesheets/{entry_id}", agent)
         begin = datetime.fromisoformat(entry["begin"].replace("Z", "+00:00"))
-        usage = fetch(begin, datetime.now(timezone.utc))
+        until = datetime.fromisoformat(entry["end"].replace("Z", "+00:00")) if entry.get("end") else datetime.now(timezone.utc)
+        usage = fetch(begin, until)
     except Exception:
         print("warning: legacy agent token detection failed", file=sys.stderr)
         return None
@@ -554,7 +555,7 @@ def _auto_detect_claude_tokens(agent: str, entry_id: int, work_dir: str) -> dict
     breakdown: dict[str, dict] = {}
     _merge_usage(breakdown, _agent_username(agent), _claude_transcript_tokens(work_dir, begin, until))
     try:
-        codex_usage = agent_tokens.codex_tokens(work_dir, begin, datetime.now(timezone.utc))
+        codex_usage = agent_tokens.codex_tokens(work_dir, begin, until or datetime.now(timezone.utc))
     except Exception:
         print("warning: legacy Codex child token detection failed", file=sys.stderr)
         codex_usage = None

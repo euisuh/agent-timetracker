@@ -21,7 +21,7 @@ def check_recent_and_history(page, width):
     def timesheets(route):
         gets.append(route.request.method)
         route.fulfill(json=rows)
-    page.route('**/api/timesheets', timesheets)
+    page.route('**/api/timesheets{,?*}', timesheets)
     page.goto(f'{BASE}/#/activity?entity=2', wait_until='networkidle')
     scroll = page.locator('[data-activity-scroll=all]')
     total = page.get_by_role('grid', name='Total activity')
@@ -73,7 +73,7 @@ def check_recent_and_history(page, width):
 
 
 def check_empty(page):
-    page.route('**/api/timesheets', lambda route: route.fulfill(json=[]))
+    page.route('**/api/timesheets{,?*}', lambda route: route.fulfill(json=[]))
     page.goto(f'{BASE}/#/activity', wait_until='networkidle')
     expect(page.get_by_role('grid')).to_have_count(4)
     assert page.get_by_role('grid').evaluate_all('grids=>grids.every(grid=>grid.querySelectorAll("[tabindex=\\"0\\"]").length===1)')

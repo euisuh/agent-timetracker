@@ -286,7 +286,7 @@ async function ownedEntry(db, entryId, user, includeStoredBegin = false) {
   return entry;
 }
 
-async function listedTimesheets(url, db, env, user) {
+async function listedTimesheets(url, db, user) {
   const requestedUser = url.searchParams.get("user");
   const conditions = [];
   const values = [];
@@ -324,6 +324,29 @@ async function listedTimesheets(url, db, env, user) {
       conditions.push(`julianday(t.begin) ${operator} julianday(?)`);
       values.push(iso(value));
     }
+  }
+  const after = url.searchParams.get("after");
+  if (after != null) {
+    if (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) fail(400, "Invalid timesheet cursor");
+    conditions.push("t.id > ?");
+    values.push(Number(after));
+    const task = url.searchParams.get("task");
+    if (task != null) {
+      if (!/^[1-9]\d*$/.test(task) || !Number.isSafeInteger(Number(task))) fail(400, "Invalid task ID");
+      conditions.push("COALESCE(t.task_id, t.id) = ?");
+      values.push(Number(task));
+    } else {
+      const from = iso(url.searchParams.get("overlap_from") ?? new Date(Date.now() - 30 * 86_400_000).toISOString());
+      conditions.push("(t.end IS NULL OR julianday(t.end) > julianday(?) OR julianday(t.begin) >= julianday(?))");
+      values.push(from, from);
+      const to = url.searchParams.get("overlap_to");
+      if (to != null) {
+        conditions.push("julianday(t.begin) < julianday(?)");
+        values.push(iso(to));
+      }
+    }
+    return serializeTimesheets(await timesheetRows(db,
+      `t.id IN (SELECT t.id FROM timesheets t WHERE ${conditions.join(" AND ")} ORDER BY t.id LIMIT 250)`, values));
   }
   return serializeTimesheets(await timesheetRows(db, conditions.join(" AND "), values));
 }
@@ -693,7 +716,7 @@ async function route(request, env) {
   }
 
   if (pathname === "/api/timesheets") {
-    if (request.method === "GET") return response(await listedTimesheets(new URL(request.url), db, env, user));
+    if (request.method === "GET") return response(await listedTimesheets(new URL(request.url), db, user));
     if (request.method === "POST") return response(await createTimesheet(request, db, env, user));
   }
   const timesheetPath = /^\/api\/timesheets\/(\d+)$/.exec(pathname);

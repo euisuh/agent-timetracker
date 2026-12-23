@@ -42,7 +42,7 @@ def main():
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.add_init_script("Map.groupBy = undefined")
-            page.route("**/api/timesheets", lambda route: route.fulfill(json=entries))
+            page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=entries))
             url = base + "/#/reports?report_from=2026-10-05&report_to=2026-10-05&report_agent=3&report_project=1&report_kind=2"
             page.goto(url, wait_until="networkidle")
             assert page.locator("[data-report-summary] tbody tr").count() == 3

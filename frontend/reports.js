@@ -4,6 +4,7 @@ import { filterReportEntries, formatReportRoute, idleGaps, matchesReportDimensio
 let data;
 let includePurpose = false;
 let ownerScoped = false;
+let onDatesChanged;
 const reportState = hash => {
   const next = parseReportRoute(hash);
   const params = new URL(hash.replace(/^#/, '') || '/reports', 'https://timesheet.local').searchParams;
@@ -55,7 +56,7 @@ function markup() {
     <div class="table-wrap"><table class="tasks" data-report-summary><thead><tr>${headers.map(key => `<th scope="col">${escape(key)}</th>`).join('')}<th scope="col">Hours</th><th scope="col">Tasks</th><th scope="col">Tokens (in/out/cache)</th><th scope="col">Median task duration</th><th scope="col">Median recorded tokens/task</th><th scope="col">Token coverage</th></tr></thead><tbody>${rows.length ? rows.map(row => `<tr>${headers.map(key => `<td>${escape(key === 'repo' && row.repo == null ? '(no repository)' : label(row, key))}</td>`).join('')}<td>${duration(row.durationMs)}</td><td>${row.tasks}</td><td>${row.coverage.recordedTokens ? `${tokens(row.tokens)} (${tokens(row.input)}/${tokens(row.output)}/${tokens(row.cache)})` : 'n/a'}</td><td>${duration(row.medianDurationMs)}</td><td>${row.coverage.recordedTokens ? tokens(row.medianTokens) : 'n/a'}</td><td>${row.coverage.recordedTokens} recorded · ${row.coverage.missingTokens} missing · ${row.coverage.zeroTokens} zero</td></tr>`).join('') : `<tr><td colspan="${headers.length + 6}">${state.from || state.to ? 'No entries in this date range.' : 'No entries this week.'}</td></tr>`}</tbody></table></div>
     ${unclassifiedReview(options)}
     <div class="panel-head"><strong>12-week trend by kind</strong><p class="hint">${state.from || state.to ? 'Dimension filters and selected dates apply. Only the last 12 weeks ending at To are shown.' : 'Dimension filters apply; the selected week ends this 12-week window.'}</p></div><div class="table-wrap"><table class="tasks"><thead><tr><th scope="col">Kind</th>${trend[0]?.weeks.map(item => `<th scope="col">${item.start.slice(5)}</th>`).join('') || ''}</tr></thead><tbody>${trend.map(row => `<tr><th scope="row">${escape(name(data.activities, row.activity_id))}</th>${row.weeks.map(item => `<td>${duration(item.durationMs)}</td>`).join('')}</tr>`).join('') || '<tr><td>No trend data.</td></tr>'}</tbody></table></div>
-    <div class="panel-head"><strong>Needs attention</strong><p class="hint">Current task state, across all dates. Dimension filters apply to the latest segment.</p></div><div class="table-wrap"><table class="tasks"><thead><tr><th scope="col">Task</th><th scope="col">Agent</th><th scope="col">Reason</th></tr></thead><tbody>${attention.map(({ entry, reason }) => `<tr><td><a href="${escape(taskHref(entry, { ownerScoped: ownerScoped && data.entries.some(other => other.user_id !== entry.user_id && (other.task_id ?? other.id) === (entry.task_id ?? entry.id)) }))}">${escape(entry.description)}</a></td><td>${escape(name(data.users, entry.user_id, 'label'))}</td><td>${reason}</td></tr>`).join('') || '<tr><td colspan="3">Nothing needs attention.</td></tr>'}</tbody></table></div>
+    <div class="panel-head"><strong>Needs attention</strong><p class="hint">Latest loaded segment in the report window. Dimension filters apply to the latest segment.</p></div><div class="table-wrap"><table class="tasks"><thead><tr><th scope="col">Task</th><th scope="col">Agent</th><th scope="col">Reason</th></tr></thead><tbody>${attention.map(({ entry, reason }) => `<tr><td><a href="${escape(taskHref(entry, { ownerScoped: ownerScoped && data.entries.some(other => other.user_id !== entry.user_id && (other.task_id ?? other.id) === (entry.task_id ?? entry.id)) }))}">${escape(entry.description)}</a></td><td>${escape(name(data.users, entry.user_id, 'label'))}</td><td>${reason}</td></tr>`).join('') || '<tr><td colspan="3">Nothing needs attention.</td></tr>'}</tbody></table></div>
     <div class="panel-head"><strong>Idle gaps per agent</strong><p class="hint">Selected dates and agent; all projects, kinds and repositories count as work.</p></div><div class="table-wrap"><table class="tasks"><thead><tr><th scope="col">Agent</th><th scope="col">Gap</th><th scope="col">Ended</th></tr></thead><tbody>${gaps.map(gap => `<tr><td>${escape(name(data.users, gap.user_id, 'label'))}</td><td>${duration(gap.durationMs)}</td><td>${escape(new Date(gap.end).toLocaleString())}</td></tr>`).join('') || '<tr><td colspan="3">No idle gaps.</td></tr>'}</tbody></table></div>
   </section>`;
 }
@@ -65,6 +66,7 @@ export function renderReports(next, options = {}) {
   const modeChanged = includePurpose !== !!options.includePurpose || ownerScoped !== !!options.ownerScoped;
   includePurpose = !!options.includePurpose;
   ownerScoped = !!options.ownerScoped;
+  onDatesChanged = options.onDatesChanged;
   if (globalThis.location || includePurpose || modeChanged) state = reportState(globalThis.location?.hash || '');
   return markup();
 }
@@ -77,6 +79,7 @@ document.addEventListener('change', /** @param {Event & {target: HTMLInputElemen
   if ('reportWeek' in event.target.dataset) state.week = event.target.value;
   if (reportFilter || reportDate) state[reportFilter || reportDate] = event.target.value;
   if (globalThis.location) history.pushState(null, '', formatReportRoute(state, location.hash, { includePurpose }));
+  if (reportDate || "reportWeek" in event.target.dataset) onDatesChanged?.();
   const report = document.querySelector('#reports');
   if (report && data) {
     report.outerHTML = markup();

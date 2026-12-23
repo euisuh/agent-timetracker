@@ -125,6 +125,16 @@ def test_duplicate_response_is_idempotent_but_conflict_is_unavailable(store):
     assert_unavailable(collect(home), "conflicting_response")
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conflicting_response_timestamps_across_cutoff(store, reverse):
+    home, add = store
+    rows = [response(), response(at="2026-10-14T11:00:00Z")]
+    if reverse:
+        rows.reverse()
+    add(lines=[metadata("root"), lifecycle("task_started"), *rows])
+    assert_unavailable(collect(home), "conflicting_response")
+
+
 @pytest.mark.parametrize("changes", [
     {"cached_input_tokens": 100}, {"reasoning_output_tokens": 21}, {"total_tokens": 121},
     {"input_tokens": True}, {"output_tokens": -1}, {"input_tokens": 100.0},

@@ -36,13 +36,13 @@ const types = { '.css': 'text/css', '.html': 'text/html', '.js': 'text/javascrip
 const patches = [];
 
 const server = createServer(async (req, res) => {
-  const path = new URL(req.url, `http://${req.headers.host}`).pathname;
+  const { pathname: path, search } = new URL(req.url, `http://${req.headers.host}`);
   const timesheetPatch = /^\/api\/timesheets\/(\d+)$/.exec(path);
   if (timesheetPatch && req.method === 'PATCH') {
     let raw = '';
     req.on('data', chunk => { raw += chunk; });
     req.on('end', () => {
-      patches.push({ id: Number(timesheetPatch[1]), body: JSON.parse(raw) });
+      patches.push({ id: Number(timesheetPatch[1]), body: JSON.parse(raw), query: Object.fromEntries(new URLSearchParams(search)) });
       res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}');
     });
     return;

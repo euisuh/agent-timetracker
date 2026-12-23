@@ -21,6 +21,15 @@ def authorize(action, *_):
     return sqlite3.SQLITE_OK
 
 
+def executable_schema(db):
+    return {
+        (kind, name): normalize_sql(sql)
+        for kind, name, sql in db.execute(
+            "SELECT type, name, sql FROM main.sqlite_schema WHERE type IN ('trigger', 'view')"
+        )
+    }
+
+
 def normalize_sql(sql):
     if sql is None:
         return None
@@ -51,10 +60,29 @@ def verify(path, migrations):
     with closing(sqlite3.connect(":memory:")) as db, closing(sqlite3.connect(":memory:")) as expected:
         for migration in sorted(migrations.glob("*.sql")):
             expected.executescript(migration.read_text(encoding="utf-8"))
-        db.set_authorizer(authorize)
-        db.executescript(path.read_text(encoding="utf-8"))
+        expected_objects = executable_schema(expected)
+        unexpected_object = False
+
+        def authorize_export(action, name, *args):
+            nonlocal unexpected_object
+            if (action in (sqlite3.SQLITE_CREATE_TEMP_TRIGGER, sqlite3.SQLITE_CREATE_TEMP_VIEW)
+                    or action == sqlite3.SQLITE_CREATE_TRIGGER and ("trigger", name) not in expected_objects
+                    or action == sqlite3.SQLITE_CREATE_VIEW and ("view", name) not in expected_objects):
+                unexpected_object = True
+                return sqlite3.SQLITE_DENY
+            return authorize(action, name, *args)
+
+        db.set_authorizer(authorize_export)
+        try:
+            db.executescript(path.read_text(encoding="utf-8"))
+        except sqlite3.Error as error:
+            if unexpected_object:
+                raise ValueError("unexpected trigger or view schema") from error
+            raise
         if db.in_transaction:
             raise ValueError("export ended inside a transaction")
+        if executable_schema(db) != expected_objects:
+            raise ValueError("unexpected trigger or view schema")
         tables = {row[0] for row in db.execute("SELECT name FROM main.sqlite_schema WHERE type = 'table'")}
         missing = set(REQUIRED_TABLES) - tables
         if missing:

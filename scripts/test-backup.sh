@@ -69,6 +69,17 @@ sed 's/CREATE INDEX timesheets_begin ON timesheets(begin)/CREATE INDEX timesheet
 if python3 scripts/verify-d1-backup.py "$TEST_ROOT/wrong-index.sql" > "$TEST_ROOT/schema-error" 2>&1; then exit 1; fi
 grep -q 'unexpected schema for timesheets' "$TEST_ROOT/schema-error"
 
+for object in \
+  "CREATE TRIGGER extra AFTER INSERT ON timesheets BEGIN SELECT 1; END;" \
+  "CREATE TEMP TRIGGER extra AFTER INSERT ON main.timesheets BEGIN SELECT 1; END;" \
+  "CREATE VIEW extra AS SELECT id FROM timesheets;" \
+  "CREATE TRIGGER extra AFTER INSERT ON timesheets BEGIN SELECT 1; END; DROP TRIGGER extra;"; do
+  cp "$EXPORT" "$TEST_ROOT/extra-schema.sql"
+  printf '\n%s\n' "$object" >> "$TEST_ROOT/extra-schema.sql"
+  if python3 scripts/verify-d1-backup.py "$TEST_ROOT/extra-schema.sql" > "$TEST_ROOT/schema-error" 2>&1; then exit 1; fi
+  grep -q 'unexpected trigger or view schema' "$TEST_ROOT/schema-error"
+done
+
 if PATH="$TEST_ROOT:$PATH" WRANGLER="$FAKE_WRANGLER" EMPTY_EXPORT=1 sh scripts/backup-d1.sh "$DEST"; then
   echo 'empty export unexpectedly succeeded' >&2
   exit 1

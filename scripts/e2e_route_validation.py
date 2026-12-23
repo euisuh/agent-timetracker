@@ -14,7 +14,7 @@ def check_routes(page, width):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.add_init_script("const OriginalDate=Date; window.Date=class extends OriginalDate { constructor(...args) { super(...(args.length ? args : ['2026-10-14T12:00:00Z'])); } static now() { return OriginalDate.parse('2026-10-14T12:00:00Z'); } };")
     rows = [{"id": 101, "task_id": 101, "user_id": 1, "project_id": 1, "activity_id": 2, "description": "Route fixture", "purpose": "research", "repo": "alpha", "begin": "2026-10-14T09:00:00Z", "end": "2026-10-14T10:00:00Z", "end_reason": "done"}]
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=rows))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=rows))
     for query in ['date=bad', 'date=2026-02-31', 'date=2025-02-29', 'range=bad']:
         page.goto(f"{BASE}/#/?{query}", wait_until="networkidle")
         expect(page.get_by_role('heading', name='Timesheet', exact=True)).to_have_count(1)

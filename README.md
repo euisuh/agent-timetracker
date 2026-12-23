@@ -53,7 +53,8 @@ npm run test:worker                  # Worker API, local D1 via wrangler
 python3 -m pytest backend/tests -q   # CLI and token collectors
 ```
 
-`npm run test:browser` runs Playwright scenarios and needs a Chromium headless shell.
+`npm run test:browser` discovers every standalone `scripts/e2e_*.py` scenario,
+stops at the first failure, and needs a Chromium headless shell.
 Run `npm run test:backup` to check restore verification, retention, and storage failover.
 Worker API tests share a temporary D1 directory within each test file and remove it afterward.
 
@@ -93,6 +94,23 @@ python3 backend/scripts/delegation_benchmark.py scripts/demo/delegation-runs.jso
 The report shows pass counts, median wall time and token use, and the median
 within-trial changes. Follow the [benchmark protocol](docs/DELEGATION_BENCHMARK.md)
 to collect comparable runs.
+
+## Install the offline Agent Trace CLI
+
+Install from this checkout with `pipx install .`. The CLI runs locally with
+no runtime dependencies or tracker account.
+
+```sh
+agent-trace codex --thread THREAD_ID > codex-trace.json
+agent-trace claude /path/to/claude-session.jsonl > claude-trace.json
+agent-trace viewer ./trace-viewer
+agent-trace benchmark scripts/demo/delegation-runs.json
+```
+
+Open `trace-viewer/trace.html` and select a JSON export. Codex exports the latest
+supported native turn. Claude exports recorded assistant responses from the
+selected session and its adjacent `subagents` transcripts. Both use relative
+times and numeric thread labels. The viewer works offline.
 
 ## Docs
 

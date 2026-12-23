@@ -26,7 +26,7 @@ def check(page, width):
             entry(905, 905, age=200, description='Outside range'),
             entry(906, 906, purpose='career', description='Already classified')]
     rows += [entry(i, i, project=2, description=f'Extra {i}') for i in range(1001, 1028)]
-    page.route('**/api/timesheets', lambda route: route.fulfill(json=rows))
+    page.route('**/api/timesheets{,?*}', lambda route: route.fulfill(json=rows))
     mutations = []
     page.route('**/api/timesheets/*', lambda route: (mutations.append(route.request.method), route.fulfill(status=500)))
     route = f'{BASE}/#/reports?report_from={start}&report_to={stop}'

@@ -17,7 +17,7 @@ def fixture(page, entries=ENTRIES):
     page.route("**/api/projects", lambda route: route.fulfill(json=[
         {"id": 1, "name": "timetracker", "description": PROJECT_DESCRIPTION, "archived": False},
     ]))
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=entries))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=entries))
 
 
 def task_form(page):

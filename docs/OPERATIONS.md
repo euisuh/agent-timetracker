@@ -14,14 +14,17 @@ migrations to production without prompting. The pre-migration export uses
 the schema already deployed in production.
 
 ```sh
-BACKUP="timetracker-before-migration-$(date +%Y%m%d-%H%M%S).sql"
-npm exec -- wrangler d1 export timetracker --remote --output "$BACKUP"
 npm ci
+BACKUP_DIR=$(umask 077 && mktemp -d /tmp/timetracker-backup.XXXXXXXX)
+BACKUP="$BACKUP_DIR/timetracker-before-migration-$(date +%Y%m%d-%H%M%S).sql"
+(umask 077 && npm exec -- wrangler d1 export timetracker --remote --output "$BACKUP")
 npm run test:worker
 (cd frontend && node --test)
 python3 -m pytest backend/tests -q
 npm run deploy
 ```
+
+Move the export to private backup storage before relying on it for recovery.
 
 Verify the deployed Worker through the dashboard and API health endpoint, then
 inspect logs:
@@ -56,7 +59,7 @@ restore to roll back code-only incidents.
 
 The backup runner uses Python 3 and its standard SQLite module to restore each
 export in memory. It compares the restored schema with the shipped migrations,
-including table constraints, index definitions, and indexed columns. It
+including table constraints, indexes, triggers, and views. It
 checks SQLite integrity and foreign keys, and matches the restored counts and
 timesheet ID high-water mark against independent source queries taken before and
 after the export. A mismatch leaves existing backups in place. Reinstall the

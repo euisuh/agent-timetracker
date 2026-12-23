@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { stableColorById } from './helpers.js';
+import { parseReportRoute, reportRange } from './report-helpers.js';
 
 const PATHS = {
   projects: '/api/projects', activities: '/api/activities', users: '/api/users',
-  entries: '/api/timesheets', recommendedTasks: '/api/recommended-tasks',
+  entries: '/api/timesheets?after=0', recommendedTasks: '/api/recommended-tasks',
 };
 const KEYS = Object.keys(PATHS);
 
@@ -17,7 +18,7 @@ const apiSource = app.match(/const api = async [\s\S]*?\n\};/)?.[0];
 const loadStart = app.indexOf('const typingInField');
 const loadEnd = app.indexOf('\n}\n', app.indexOf('async function load(')) + 2;
 assert.ok(apiSource && loadStart >= 0 && loadEnd > loadStart, 'api/load source not found in app.js');
-const loadSource = `${apiSource}\n${app.slice(loadStart, loadEnd)}\n;({ load })`;
+const loadSource = `${apiSource}\n${app.slice(loadStart, loadEnd)}\n;({ load, historyParams })`;
 
 const e1 = { id: 1, begin: '2026-10-14T01:00:00Z', end: '2026-10-14T02:00:00Z' };
 const e2 = { id: 2, begin: '2026-10-14T03:00:00Z', end: null };
@@ -33,8 +34,11 @@ function setup() {
   const response = data => ({ ok: true, status: 200, type: 'basic', redirected: false, json: async () => data });
   const fetch = path => new Promise((resolve, reject) => { (calls[path] ??= []).push({ resolve: data => resolve(response(data)), reject }); });
   const activeElement = { matches: () => true };
-  const { load } = runInNewContext(loadSource, {
-    state: env.state, fetch, Date: { now: () => env.now },
+  const { load, historyParams } = runInNewContext(loadSource, {
+    state: env.state, fetch, URLSearchParams,
+    Date: class extends Date { static now() { return env.now; } },
+    dateFromKey: key => new Date(`${key}T00:00:00`),
+    location: env.location = { hash: '' }, parseReportRoute, reportRange,
     render: () => { env.renders++; },
     entityLabel: username => username, stableColorById, colors: ['c1', 'c2'],
     $app: { contains: el => env.typing && el === activeElement },
@@ -50,6 +54,7 @@ function setup() {
     });
     return { done, settle };
   };
+  env.historyParams = historyParams;
   env.published = () => structuredClone(Object.fromEntries(KEYS.map(key => [key, env.state[key]])));
   return env;
 }
@@ -180,4 +185,27 @@ test('silent loads publish but do not render while typing or a modal form is ope
     await loud.done;
     assert.equal(env.renders, 1, field);
   }
+});
+
+test('history load walks the cursor before publishing entries', async () => {
+  const env = setup();
+  const load = env.start(false);
+  const page = Array.from({ length: 250 }, (_, index) => ({ ...e1, id: index + 1 }));
+  load.settle({ entries: page });
+  while (!env.calls['/api/timesheets?after=250']) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(env.state.entries, [seeded]);
+  env.calls['/api/timesheets?after=250'][0].resolve([{ ...e2, id: 251 }]);
+  await load.done;
+  assert.equal(env.state.entries.length, 251);
+  assert.equal(env.state.entries.at(-1).id, 251);
+});
+
+test('report navigation requests selected historical dates and an exclusive local end', () => {
+  const env = setup();
+  assert.equal(String(env.historyParams()), '');
+  env.state.page = 'reports';
+  env.location.hash = '#/reports?report_from=2020-10-24&report_to=2020-10-25';
+  const bounds = env.historyParams();
+  assert.equal(bounds.get('overlap_from'), new Date('2020-10-24T00:00:00').toISOString());
+  assert.equal(bounds.get('overlap_to'), new Date('2020-10-26T00:00:00').toISOString());
 });

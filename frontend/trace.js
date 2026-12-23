@@ -44,9 +44,9 @@ traceFile.addEventListener("change", async () => {
     if (!Array.isArray(report?.events) || !Array.isArray(report?.threads) || report.events.length > 10000
       || !report.threads.every(item => Number.isSafeInteger(item?.thread) && (item.parent === null || Number.isSafeInteger(item.parent)))
       || !report.events.every(item => Number.isSafeInteger(item?.thread) && Number.isSafeInteger(item.elapsed_ms)
-        && item.elapsed_ms >= 0 && ["Started", "Completed"].includes(item.event))
+        && item.elapsed_ms >= 0 && ["Started", "Completed", "Recorded response"].includes(item.event))
       || (reason !== null && !hasReason)) {
-      throw new Error("Choose a native usage report exported with --timeline (up to 10,000 events).");
+      throw new Error("Choose a trace timeline JSON file (up to 10,000 events), such as a native usage report exported with --timeline.");
     }
     traceReport = report;
     traceSearch.disabled = false;

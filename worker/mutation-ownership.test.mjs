@@ -332,3 +332,33 @@ test("migration-only Assigned Task works and create never reissues a deleted ID"
     assert.ok((await second.json()).id > entry.id);
   } finally { db.sqlite.close(); }
 });
+
+test("timesheet pages select overlapping entries before joining all their token rows", async () => {
+  const db = database();
+  db.sqlite.exec(`
+    INSERT INTO users (id, username, role, active, token_hash) VALUES (3, 'other', 'user', 1, 'unused');
+    WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id + 1 FROM ids WHERE id < 350)
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin, end)
+    SELECT id, 2, 1, 1, id, 'crosses midnight', '2026-02-01T23:30:00Z', '2026-02-02T00:30:00Z' FROM ids;
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin, end)
+    VALUES (351, 2, 1, 1, 351, 'ends at lower boundary', '2026-02-01T23:30:00Z', '2026-02-02T00:00:00Z'),
+           (352, 2, 1, 1, 352, 'starts at upper boundary', '2026-02-03T00:00:00Z', NULL),
+           (353, 2, 1, 1, 353, 'zero duration', '2026-02-02T00:00:00Z', '2026-02-02T00:00:00Z'),
+           (354, 3, 1, 1, 350, 'unrelated owner', '2026-02-02T00:00:00Z', NULL);
+    INSERT INTO timesheet_tokens (timesheet_id, user_id, input) VALUES (349, 2, 1), (349, 3, 2);
+  `);
+  const list = (params) => worker.fetch(new Request(`https://time-api.example.com/api/timesheets?${params}`, {
+    headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+  }), { DB: db });
+  const dates = "overlap_from=2026-02-02T00:00:00Z&overlap_to=2026-02-03T00:00:00Z";
+  const first = await list(`after=0&${dates}`).then(res => res.json());
+  assert.equal(first.length, 250);
+  assert.equal(first[0].id, 100);
+  assert.equal(first.at(-1).id, 349);
+  assert.equal(first.at(-1).tokens_by_agent.length, 2);
+  const second = await list(`after=349&${dates}`).then(res => res.json());
+  assert.deepEqual(second.map(row => row.id), [350, 353]);
+  const task = await list("after=0&task=42").then(res => res.json());
+  assert.deepEqual(task.map(row => row.id), [42]);
+  assert.equal((await list("after=-1")).status, 400);
+});

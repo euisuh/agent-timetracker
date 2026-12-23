@@ -37,7 +37,7 @@ PROJECTS = [
 
 def fixture(page):
     page.route("**/api/projects", lambda route: route.fulfill(json=PROJECTS))
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=ENTRIES))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=ENTRIES))
     page.route("**/api/recommended-tasks", lambda route: route.fulfill(json=[
         {"id": 1, "project_id": 1, "description": "favorite edit fixture"},
     ]))
@@ -156,7 +156,7 @@ def check_favorite_kind(page):
         else:
             route.fulfill(json=ENTRIES)
 
-    page.route("**/api/timesheets", timesheets)
+    page.route("**/api/timesheets{,?*}", timesheets)
     page.goto(f"{BASE}/#/favorites", wait_until="networkidle")
     page.locator("[data-recommended-activity='1']").select_option("3")
     with page.expect_response(lambda response: response.request.method == "POST"):

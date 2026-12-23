@@ -43,12 +43,13 @@ export function matchesRepoKind(task, repoFilter, kindFilter) {
 export const repoOptions = tasks => [...new Set(tasks.map(task => task.segments.at(-1).repo).filter(Boolean))].sort();
 export const stableColorById = (id, palette) => palette[Math.abs(Number(id)) % palette.length];
 export function hoursByKindEntity(entries, activityIds, entityIds, now = Date.now()) {
+  const totals = new Map();
+  for (const entry of entries) {
+    const key = `${entry.activity_id}:${entry.user_id}`;
+    totals.set(key, (totals.get(key) ?? 0) + segmentDurationMs(entry, now) / 3600000);
+  }
   return activityIds.map(activityId => {
-    const entities = entityIds.map(id => ({
-      id,
-      hours: entries.filter(e => e.activity_id === activityId && e.user_id === id)
-        .reduce((total, entry) => total + segmentDurationMs(entry, now) / 3600000, 0),
-    }));
+    const entities = entityIds.map(id => ({ id, hours: totals.get(`${activityId}:${id}`) ?? 0 }));
     return { activityId, entities, hours: entities.reduce((total, entity) => total + entity.hours, 0) };
   });
 }
