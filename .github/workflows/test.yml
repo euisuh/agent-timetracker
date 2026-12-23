@@ -33,6 +33,10 @@ jobs:
       - run: cd frontend && node --test
       - run: pip install pytest
       - run: python -m pytest backend/tests -q
+      - run: |
+          pip install .
+          agent-trace viewer "$RUNNER_TEMP/trace-viewer"
+          agent-trace benchmark scripts/demo/delegation-runs.json
       - run: python3 -m pip install -r requirements-browser.txt
       - run: python3 -m playwright install --with-deps chromium
       - run: npm run test:browser

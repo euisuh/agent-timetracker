@@ -96,7 +96,7 @@ def verify(path, migrations):
         if db.execute("PRAGMA main.foreign_key_check").fetchone():
             raise ValueError("foreign key check failed")
         sequence = db.execute("SELECT singleton, last_id FROM main.timesheet_id_sequence").fetchall()
-        highest = db.execute("SELECT COALESCE(MAX(id), 0) FROM main.timesheets").fetchone()[0]
+        highest = db.execute("SELECT MAX(COALESCE(MAX(id), 0), COALESCE(MAX(task_id), 0)) FROM main.timesheets").fetchone()[0]
         if len(sequence) != 1 or sequence[0][0] != 1 or type(sequence[0][1]) is not int or sequence[0][1] < highest:
             raise ValueError("invalid timesheet ID sequence")
         counts = {table: db.execute(f"SELECT count(*) FROM main.{table}").fetchone()[0]

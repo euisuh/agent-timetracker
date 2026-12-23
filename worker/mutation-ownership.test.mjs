@@ -362,3 +362,28 @@ test("timesheet pages select overlapping entries before joining all their token 
   assert.deepEqual(task.map(row => row.id), [42]);
   assert.equal((await list("after=-1")).status, 400);
 });
+
+test("dashboard views resolve owner-scoped lifecycle outside the overlap window", async () => {
+  const db = database(() => {});
+  db.sqlite.exec(`
+    INSERT INTO users (id, username, role, active, token_hash) VALUES (3, 'bob', 'user', 1, 'unused');
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin, end, end_reason)
+    VALUES (43, 2, 1, 1, 42, 'completed later', '2026-01-02T00:00:00Z', '2026-01-02T01:00:00Z', 'done'),
+           (44, 3, 1, 1, 42, 'other owner', '2026-01-03T00:00:00Z', NULL, NULL),
+           (45, 2, 1, 1, 45, 'old pause', '2025-01-01T00:00:00Z', '2025-01-01T01:00:00Z', 'paused');
+  `);
+  const list = async (params) => {
+    const request = new Request(`https://time-api.example.com/api/timesheets?after=0&${params}`, {
+      headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+    });
+    const response = await worker.fetch(request, { DB: db });
+    assert.equal(response.status, 200);
+    const rows = await response.json();
+    return rows.map(row => row.id);
+  };
+  const dates = "overlap_from=2026-01-01T00:00:00Z&overlap_to=2026-01-02T00:00:00Z";
+  assert.deepEqual(await list(dates), [42]);
+  assert.deepEqual(await list(`view=current&${dates}`), [43]);
+  assert.deepEqual(await list("view=attention"), [45]);
+  assert.deepEqual(await list("view=last-seen"), [43]);
+});

@@ -52,6 +52,7 @@ def test_claude_tokens_ignores_messages_after_until(monkeypatch, tmp_path):
         projects / "-Users-x" / "SID.jsonl",
         [
             transcript_message("in", "2026-10-05T10:00:00Z", 1, 2, 3, 4),
+            transcript_message("boundary", "2026-10-05T11:00:00Z", 10, 20, 30, 40),
             transcript_message("late", "2026-10-05T12:00:00Z", 100, 200, 300, 400),
         ],
     )

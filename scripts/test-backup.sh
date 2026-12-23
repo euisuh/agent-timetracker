@@ -69,6 +69,18 @@ sed 's/CREATE INDEX timesheets_begin ON timesheets(begin)/CREATE INDEX timesheet
 if python3 scripts/verify-d1-backup.py "$TEST_ROOT/wrong-index.sql" > "$TEST_ROOT/schema-error" 2>&1; then exit 1; fi
 grep -q 'unexpected schema for timesheets' "$TEST_ROOT/schema-error"
 
+cp "$EXPORT" "$TEST_ROOT/stale-sequence.sql"
+cat >> "$TEST_ROOT/stale-sequence.sql" <<'EOF'
+INSERT INTO users (id, username, role, token_hash) VALUES (1, 'fixture', 'user', 'unused');
+INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin)
+VALUES (1, 1, 1, 1, 2, 'restored task', '2026-01-01T00:00:00Z');
+UPDATE timesheet_id_sequence SET last_id = 1;
+EOF
+if python3 scripts/verify-d1-backup.py "$TEST_ROOT/stale-sequence.sql" > "$TEST_ROOT/sequence-error" 2>&1; then exit 1; fi
+grep -q 'invalid timesheet ID sequence' "$TEST_ROOT/sequence-error"
+printf '\nUPDATE timesheet_id_sequence SET last_id = 2;\n' >> "$TEST_ROOT/stale-sequence.sql"
+python3 scripts/verify-d1-backup.py "$TEST_ROOT/stale-sequence.sql"
+
 for object in \
   "CREATE TRIGGER extra AFTER INSERT ON timesheets BEGIN SELECT 1; END;" \
   "CREATE TEMP TRIGGER extra AFTER INSERT ON main.timesheets BEGIN SELECT 1; END;" \

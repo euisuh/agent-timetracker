@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
-import { stableColorById } from './helpers.js';
+import { groupIntoTasks, liveTasks, stableColorById, taskIdentity } from './helpers.js';
 import { parseReportRoute, reportRange } from './report-helpers.js';
 
 const PATHS = {
@@ -32,10 +32,12 @@ function setup() {
     projects: [{ id: 1 }], activities: [{ id: 1 }], users: [], entries: [seeded], recommendedTasks: [{ id: 1 }],
   };
   const response = data => ({ ok: true, status: 200, type: 'basic', redirected: false, json: async () => data });
-  const fetch = path => new Promise((resolve, reject) => { (calls[path] ??= []).push({ resolve: data => resolve(response(data)), reject }); });
+  const fetch = (path, { signal }) => new Promise((resolve, reject) => { (calls[path] ??= []).push({ resolve: data => resolve(response(data)), reject, signal }); });
   const activeElement = { matches: () => true };
   const { load, historyParams } = runInNewContext(loadSource, {
-    state: env.state, fetch, URLSearchParams,
+    state: env.state, fetch, URLSearchParams, AbortController,
+    groupIntoTasks, liveTasks, taskIdentity, stableId: task => task.key,
+    historyStart: new Date('2026-09-14T00:00:00Z'),
     Date: class extends Date { static now() { return env.now; } },
     dateFromKey: key => new Date(`${key}T00:00:00`),
     location: env.location = { hash: '' }, parseReportRoute, reportRange,
@@ -62,6 +64,7 @@ function setup() {
 test('older success resolving after a newer load is dropped', async () => {
   const env = setup();
   const a = env.start(true), b = env.start(false);
+  assert.equal(env.calls[PATHS.entries][0].signal.aborted, true);
   env.now = 2000;
   b.settle({ entries: [e1, e2] });
   await b.done;
@@ -208,4 +211,17 @@ test('report navigation requests selected historical dates and an exclusive loca
   const bounds = env.historyParams();
   assert.equal(bounds.get('overlap_from'), new Date('2020-10-24T00:00:00').toISOString());
   assert.equal(bounds.get('overlap_to'), new Date('2020-10-26T00:00:00').toISOString());
+});
+
+test('timesheet history sends a lower bound and rejects a repeated full page', async () => {
+  const env = setup();
+  const load = env.start(false);
+  const page = Array.from({ length: 250 }, (_, index) => ({ ...e1, id: index + 1 }));
+  load.settle({ entries: page });
+  while (!env.calls['/api/timesheets?after=250']) await new Promise(resolve => setImmediate(resolve));
+  env.calls['/api/timesheets?after=250'][0].resolve(page);
+  await load.done;
+  assert.match(env.state.error, /cursor did not advance/);
+  env.state.page = 'timesheet';
+  assert.equal(env.historyParams().get('overlap_from'), '2026-09-14T00:00:00.000Z');
 });

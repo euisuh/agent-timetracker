@@ -590,7 +590,7 @@ def _claude_transcript_tokens(work_dir: str, begin: datetime, until: datetime | 
                         seen_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
                     except Exception:
                         continue
-                    if seen_at >= begin and (until is None or seen_at <= until):
+                    if seen_at >= begin and (until is None or seen_at < until):
                         usage_by_id[message_id] = usage
 
         if not usage_by_id:

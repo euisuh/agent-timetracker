@@ -330,20 +330,35 @@ async function listedTimesheets(url, db, user) {
     if (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) fail(400, "Invalid timesheet cursor");
     conditions.push("t.id > ?");
     values.push(Number(after));
+    const view = url.searchParams.get("view");
+    const latest = (group) => `t.id = (SELECT segment.id FROM timesheets segment
+      WHERE segment.user_id = t.user_id ${group}
+      ORDER BY julianday(segment.begin) DESC, segment.id DESC LIMIT 1)`;
+    const latestTask = latest("AND COALESCE(segment.task_id, segment.id) = COALESCE(t.task_id, t.id)");
     const task = url.searchParams.get("task");
     if (task != null) {
       if (!/^[1-9]\d*$/.test(task) || !Number.isSafeInteger(Number(task))) fail(400, "Invalid task ID");
       conditions.push("COALESCE(t.task_id, t.id) = ?");
       values.push(Number(task));
+    } else if (view === "last-seen") {
+      conditions.push(latest(""));
+    } else if (view === "attention") {
+      conditions.push(latestTask, "(t.end IS NULL OR t.end_reason = 'paused' OR ((t.auto_closed = 1 OR t.end_reason = 'auto') AND julianday(t.end) >= julianday(?)))");
+      values.push(new Date(Date.now() - 14 * 86_400_000).toISOString());
     } else {
       const from = iso(url.searchParams.get("overlap_from") ?? new Date(Date.now() - 30 * 86_400_000).toISOString());
-      conditions.push("(t.end IS NULL OR julianday(t.end) > julianday(?) OR julianday(t.begin) >= julianday(?))");
-      values.push(from, from);
       const to = url.searchParams.get("overlap_to");
-      if (to != null) {
-        conditions.push("julianday(t.begin) < julianday(?)");
-        values.push(iso(to));
+      const overlap = alias => `(${alias}.end IS NULL OR julianday(${alias}.end) > julianday(?) OR julianday(${alias}.begin) >= julianday(?))${to == null ? "" : ` AND julianday(${alias}.begin) < julianday(?)`}`;
+      if (view === "current") {
+        conditions.push(latestTask, `(EXISTS (SELECT 1 FROM timesheets segment
+          WHERE segment.user_id = t.user_id AND COALESCE(segment.task_id, segment.id) = COALESCE(t.task_id, t.id)
+          AND ${overlap("segment")}) OR t.end IS NULL OR (t.end_reason = 'paused' AND julianday(t.end) >= julianday(?)))`);
+      } else {
+        conditions.push(overlap("t"));
       }
+      values.push(from, from);
+      if (to != null) values.push(iso(to));
+      if (view === "current") values.push(new Date(Date.now() - 86_400_000).toISOString());
     }
     return serializeTimesheets(await timesheetRows(db,
       `t.id IN (SELECT t.id FROM timesheets t WHERE ${conditions.join(" AND ")} ORDER BY t.id LIMIT 250)`, values));

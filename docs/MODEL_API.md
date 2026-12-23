@@ -234,6 +234,12 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   exclusive. Open entries and intervals crossing the lower bound are included,
   as are zero-duration entries that start inside the window. To load a whole task,
   use `task=<id>` with the cursor in place of the overlap bounds.
+  The dashboard uses `view=current` to fetch the latest segment for each task
+  intersecting the window, plus running and recently paused tasks. The
+  `view=last-seen` and `view=attention` reads ignore overlap bounds. They return
+  the latest segment per owner and the latest segment of each running,
+  paused or recently auto-closed task, respectively. All three views use the
+  same cursor and ownership rules.
 - `GET /api/timesheets/{id}` — owner or admin.
 - `POST /api/timesheets` accepts optional `purpose` (`research`, `career`, `business`,
   `support`, or `null`); omitted means Unclassified. A resume inherits purpose

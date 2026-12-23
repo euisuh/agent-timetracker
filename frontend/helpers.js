@@ -102,7 +102,7 @@ export function parseRoute(hash) {
   const validDate = /^\d{4}-\d{2}-\d{2}$/.test(date || '') && !date.startsWith('0000-') && Number.isFinite(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === date;
   const route = {
     page: routePages.has(page) ? page : 'not-found',
-    range: ['day', 'week', 'month'].includes(range) ? range : 'week',
+    range: ['day', 'week', 'month', 'all'].includes(range) ? range : 'week',
     projectFilter: params.get('project') || 'all',
     entityFilter: new Set((params.get('entity') || '').split(',').filter(Boolean).map(Number).filter(Number.isFinite)),
     search: params.get('q') || '',

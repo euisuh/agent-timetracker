@@ -30,10 +30,34 @@ const entries = [
   entry(4, 4, 'multi segment fixture', 5, 1, 2, -4 * 3600000, -3 * 3600000, 'paused'),
   entry(5, 4, 'multi segment fixture', 5, 1, 2, -2 * 3600000, -3600000, 'done'),
   ...activities.slice(0, 8).map((activity, index) => entry(10 + index, 10 + index, `${activity.name} fixture`, activity.id, (index % 3) + 1, (index % 3) + 1, -(index + 1) * 7200000, -index * 7200000, 'done', ['timetracker', 'research', 'work'][index % 3])),
+  entry(25, 25, 'archived history fixture', 2, 1, 1, -42 * 86400000, -42 * 86400000 + 60000, 'done'),
 ];
 const fixture = { '/api/projects': projects, '/api/activities': activities, '/api/users': users, '/api/timesheets': entries, '/api/recommended-tasks': [] };
 const types = { '.css': 'text/css', '.html': 'text/html', '.js': 'text/javascript', '.svg': 'image/svg+xml' };
 const patches = [];
+
+function history(params) {
+  if (mode === 'empty') return [];
+  if (!params.has('after')) return entries;
+  const from = Date.parse(params.get('overlap_from'));
+  const to = Date.parse(params.get('overlap_to'));
+  const taskKey = row => row.task_id ?? row.id;
+  const overlaps = row => (!params.has('overlap_from') || row.end === null || Date.parse(row.end) > from || Date.parse(row.begin) >= from)
+    && (!params.has('overlap_to') || Date.parse(row.begin) < to);
+  const latest = (row, sameGroup) => !entries.some(other => other.user_id === row.user_id && sameGroup(other)
+    && (other.begin > row.begin || other.begin === row.begin && other.id > row.id));
+  return entries.filter(row => {
+    if (row.id <= Number(params.get('after'))) return false;
+    if (params.has('task')) return taskKey(row) === Number(params.get('task'));
+    if (params.get('view') === 'last-seen') return latest(row, () => true);
+    if (params.get('view') === 'attention') return latest(row, other => taskKey(other) === taskKey(row))
+      && (row.end === null || ['paused', 'auto'].includes(row.end_reason));
+    if (params.get('view') === 'current') return latest(row, other => taskKey(other) === taskKey(row))
+      && (row.end === null || row.end_reason === 'paused' && Date.parse(row.end) >= now - 86400000
+        || entries.some(other => other.user_id === row.user_id && taskKey(other) === taskKey(row) && overlaps(other)));
+    return overlaps(row);
+  }).slice(0, 250);
+}
 
 const server = createServer(async (req, res) => {
   const { pathname: path, search } = new URL(req.url, `http://${req.headers.host}`);
@@ -49,7 +73,7 @@ const server = createServer(async (req, res) => {
   }
   if (path.startsWith('/api/')) {
     if (mode === 'error') { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ detail: 'fixture error' })); return; }
-    const body = path === '/api/patches' ? patches : mode === 'empty' && path === '/api/timesheets' ? [] : fixture[path];
+    const body = path === '/api/patches' ? patches : path === '/api/timesheets' ? history(new URLSearchParams(search)) : fixture[path];
     if (body === undefined) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); return;
   }

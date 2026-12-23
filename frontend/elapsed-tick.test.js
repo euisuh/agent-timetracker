@@ -16,7 +16,7 @@ test('elapsed ticks skip history without labels and resume live and scoped updat
   const calls = { query: 0, group: 0, clip: 0, window: 0, duration: 0 };
   let labels = [], now = Date.parse('2026-10-14T02:00:00Z');
   const tick = runInNewContext(`${source}; tickElapsed`, {
-    state: { entries }, Date: { now: () => now },
+    state: { entries }, liveEntries: entries, Date: { now: () => now },
     document: { querySelectorAll: selector => { assert.equal(selector, '[data-elapsed]'); calls.query++; return labels; } },
     groupIntoTasks: (...args) => { calls.group++; return groupIntoTasks(...args); },
     clipEntriesToWindow: (...args) => { calls.clip++; return clipEntriesToWindow(...args); },

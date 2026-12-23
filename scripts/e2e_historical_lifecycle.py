@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Historical durations retain current owner-scoped lifecycle and targets."""
+from datetime import datetime
 from pathlib import Path
-
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -13,10 +13,25 @@ BASE = ""
 ARTIFACTS = Path("/tmp/timetracker-historical-lifecycle")
 
 
+def history(rows, url):
+    params = parse_qs(urlsplit(url).query)
+    if "task" in params:
+        return [row for row in rows if (row["task_id"] or row["id"]) == int(params["task"][0])]
+    if params.get("view") == ["current"]:
+        latest = {}
+        for row in sorted(rows, key=lambda row: (row["begin"], row["id"])):
+            latest[row["user_id"], row["task_id"] or row["id"]] = row
+        return sorted(latest.values(), key=lambda row: row["id"])
+    lower = datetime.fromisoformat(params["overlap_from"][0])
+    upper = datetime.fromisoformat(params["overlap_to"][0])
+    return [row for row in rows if datetime.fromisoformat(row["begin"]) < upper
+            and (row["end"] is None or datetime.fromisoformat(row["end"]) > lower)]
+
+
 def check_completed_resume(page):
     durations.fixture(page)
     rows = [dict(row) for row in durations.ENTRIES]
-    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=rows))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=history(rows, route.request.url)))
     mutations = []
     def patch(route):
         mutations.append((urlsplit(route.request.url).path.rsplit('/', 1)[-1], route.request.post_data_json))
@@ -48,14 +63,13 @@ def check_completed_resume(page):
 def check_current_paused_target(page):
     durations.fixture(page)
     rows = [dict(row, end_reason="paused") if row['id'] == 102 else dict(row) for row in durations.ENTRIES]
-    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=rows))
     posts = []
     def timesheets(route):
         if route.request.method == "POST":
             posts.append(route.request.post_data_json)
             route.fulfill(json={})
         else:
-            route.fulfill(json=rows)
+            route.fulfill(json=history(rows, route.request.url))
     page.route("**/api/timesheets{,?*}", timesheets)
     page.goto(f"{BASE}/#/?date=2026-10-13", wait_until="networkidle")
     # Recent pauses remain in global Live regardless of the historical window.
@@ -68,6 +82,21 @@ def check_current_paused_target(page):
     assert posts == [{"resume_of": 102, "identity": f"{source['user_id']}:{source['task_id']}:{source['begin']}"}]
 
 
+def check_older_history_and_calendar(page):
+    page.goto(f"{BASE}/#/?q=archived", wait_until="networkidle")
+    expect(page.get_by_text("archived history fixture", exact=True)).to_have_count(0)
+    page.get_by_role("button", name="Load older").click()
+    expect(page.get_by_text("archived history fixture", exact=True)).to_be_visible()
+    page.goto(f"{BASE}/#/calendar?week=-6", wait_until="networkidle")
+    block = page.locator(".cal-block", has_text="archived history fixture")
+    expect(block).to_be_visible()
+    page.get_by_role("button", name="Previous week").click()
+    expect(page.locator(".cal-body")).to_be_visible()
+    expect(block).to_have_count(0)
+    page.get_by_role("button", name="Next week").click()
+    expect(block).to_be_visible()
+
+
 def main():
     global BASE
     server, BASE = dashboard.start_server()
@@ -78,7 +107,7 @@ def main():
             browser = playwright.chromium.launch(executable_path=dashboard.chromium_path())
             ARTIFACTS.mkdir(exist_ok=True)
             for width in [390, 1440]:
-                for check in [check_completed_resume, check_current_paused_target]:
+                for check in [check_completed_resume, check_current_paused_target, check_older_history_and_calendar]:
                     page = browser.new_page(viewport={"width": width, "height": 1000}, timezone_id="UTC")
                     check(page)
                     print(f"PASS {check.__name__} {width}px")

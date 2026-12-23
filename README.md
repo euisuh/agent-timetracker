@@ -44,6 +44,11 @@ This applies the migrations to a throwaway local D1 under `.wrangler/demo-state`
 
 To load a different seed: `node scripts/demo/serve.mjs --seed path/to/seed.sql`.
 
+The Timesheet loads 30 days of history initially. Choose **Load older** to
+extend the searchable window by 30 days and show all loaded dates. Day, Week
+and Month narrow the displayed totals. Live tasks show full elapsed time,
+and historical rows use the task’s current lifecycle.
+
 ## Tests
 
 ```sh
@@ -103,6 +108,7 @@ no runtime dependencies or tracker account.
 ```sh
 agent-trace codex --thread THREAD_ID > codex-trace.json
 agent-trace claude /path/to/claude-session.jsonl > claude-trace.json
+agent-trace verify claude-trace.json
 agent-trace viewer ./trace-viewer
 agent-trace benchmark scripts/demo/delegation-runs.json
 ```
@@ -111,6 +117,11 @@ Open `trace-viewer/trace.html` and select a JSON export. Codex exports the lates
 supported native turn. Claude exports recorded assistant responses from the
 selected session and its adjacent `subagents` transcripts. Both use relative
 times and numeric thread labels. The viewer works offline.
+
+Successful CLI exports carry `schema_version: 1`. Before sharing an export,
+run `agent-trace verify` to check its fields, thread references, fixed event
+labels and numeric counters. Timing and token counts remain visible to
+recipients. The viewer also opens older unversioned exports.
 
 ## Docs
 
