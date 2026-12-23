@@ -332,3 +332,158 @@ test("migration-only Assigned Task works and create never reissues a deleted ID"
     assert.ok((await second.json()).id > entry.id);
   } finally { db.sqlite.close(); }
 });
+
+test("timesheet pages select overlapping entries before joining all their token rows", async () => {
+  const db = database();
+  db.sqlite.exec(`
+    INSERT INTO users (id, username, role, active, token_hash) VALUES (3, 'other', 'user', 1, 'unused');
+    WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id + 1 FROM ids WHERE id < 350)
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin, end)
+    SELECT id, 2, 1, 1, id, 'crosses midnight', '2026-02-01T23:30:00Z', '2026-02-02T00:30:00Z' FROM ids;
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin, end)
+    VALUES (351, 2, 1, 1, 351, 'ends at lower boundary', '2026-02-01T23:30:00Z', '2026-02-02T00:00:00Z'),
+           (352, 2, 1, 1, 352, 'starts at upper boundary', '2026-02-03T00:00:00Z', NULL),
+           (353, 2, 1, 1, 353, 'zero duration', '2026-02-02T00:00:00Z', '2026-02-02T00:00:00Z'),
+           (354, 3, 1, 1, 350, 'unrelated owner', '2026-02-02T00:00:00Z', NULL);
+    INSERT INTO timesheet_tokens (timesheet_id, user_id, input) VALUES (349, 2, 1), (349, 3, 2);
+  `);
+  const list = (params) => worker.fetch(new Request(`https://time-api.example.com/api/timesheets?${params}`, {
+    headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+  }), { DB: db });
+  const dates = "overlap_from=2026-02-02T00:00:00Z&overlap_to=2026-02-03T00:00:00Z";
+  const first = await list(`after=0&${dates}`).then(res => res.json());
+  assert.equal(first.length, 250);
+  assert.equal(first[0].id, 100);
+  assert.equal(first.at(-1).id, 349);
+  assert.equal(first.at(-1).tokens_by_agent.length, 2);
+  const second = await list(`after=349&${dates}`).then(res => res.json());
+  assert.deepEqual(second.map(row => row.id), [350, 353]);
+  const task = await list("after=0&task=42").then(res => res.json());
+  assert.deepEqual(task.map(row => row.id), [42]);
+  assert.equal((await list("after=-1")).status, 400);
+});
+
+test("dashboard views resolve owner-scoped lifecycle outside the overlap window", async () => {
+  const db = database(() => {});
+  db.sqlite.exec(`
+    INSERT INTO users (id, username, role, active, token_hash) VALUES (3, 'bob', 'user', 1, 'unused');
+    INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, begin, end, end_reason)
+    VALUES (43, 2, 1, 1, 42, 'completed later', '2026-01-02T00:00:00Z', '2026-01-02T01:00:00Z', 'done'),
+           (44, 3, 1, 1, 42, 'other owner', '2026-01-03T00:00:00Z', NULL, NULL),
+           (45, 2, 1, 1, 45, 'old pause', '2025-01-01T00:00:00Z', '2025-01-01T01:00:00Z', 'paused');
+  `);
+  const list = async (params) => {
+    const request = new Request(`https://time-api.example.com/api/timesheets?after=0&${params}`, {
+      headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+    });
+    const response = await worker.fetch(request, { DB: db });
+    assert.equal(response.status, 200);
+    const rows = await response.json();
+    return rows.map(row => row.id);
+  };
+  const dates = "overlap_from=2026-01-01T00:00:00Z&overlap_to=2026-01-02T00:00:00Z";
+  assert.deepEqual(await list(dates), [42]);
+  assert.deepEqual(await list(`view=current&${dates}`), [43]);
+  assert.deepEqual(await list("view=attention"), [45]);
+  assert.deepEqual(await list("view=last-seen"), [43]);
+});
+
+test("last-seen uses the owner and begin index without sorting owner history", async () => {
+  const db = database();
+  try {
+    const prepare = db.prepare.bind(db);
+    let plan;
+    db.prepare = sql => {
+      const statement = prepare(sql);
+      return { bind(...values) {
+        if (sql.includes("ORDER BY julianday(segment.begin) DESC, segment.id DESC LIMIT 1")) {
+          plan = db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values).map(row => row.detail);
+        }
+        return statement.bind(...values);
+      } };
+    };
+    const request = new Request("https://time-api.example.com/api/timesheets?after=0&view=last-seen", {
+      headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+    });
+    assert.equal((await worker.fetch(request, { DB: db })).status, 200);
+    assert.ok(plan.some(step => /SEARCH segment USING (COVERING )?INDEX timesheets_owner_begin\b/.test(step)), plan.join("\n"));
+    assert.ok(!plan.some(step => step.includes("TEMP B-TREE FOR") && step.includes("ORDER BY")), plan.join("\n"));
+  } finally { db.sqlite.close(); }
+});
+
+test("an implicit end after a sweep preserves the estimate and attention status", async () => {
+  const db = database();
+  try {
+    const begin = new Date(Date.now() - 24 * 3_600_000).toISOString();
+    db.sqlite.prepare("UPDATE timesheets SET begin = ?, end = NULL, end_reason = NULL").run(begin);
+    const jobs = [];
+    await worker.scheduled({}, { DB: db }, { waitUntil: job => jobs.push(job) });
+    await Promise.all(jobs);
+    const swept = db.sqlite.prepare("SELECT end FROM timesheets").get();
+    assert.ok(swept.end);
+    const identity = `2:42:${begin}`;
+    const ended = await mutation(db, "PATCH", { end_reason: "done", identity });
+    assert.equal(ended.status, 200);
+    const entry = await ended.json();
+    assert.equal(entry.auto_closed, true);
+    assert.equal(entry.end_reason, "auto");
+    assert.equal(entry.end, swept.end);
+
+    const attention = await worker.fetch(new Request("https://time-api.example.com/api/timesheets?after=0&view=attention", {
+      headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+    }), { DB: db });
+    assert.deepEqual((await attention.json()).map(item => item.id), [42]);
+
+    const corrected = await mutation(db, "PATCH", { end_reason: "done", end: new Date().toISOString(), identity });
+    assert.equal(corrected.status, 200);
+    const correctedEntry = await corrected.json();
+    assert.equal(correctedEntry.auto_closed, false);
+    assert.equal(correctedEntry.end_reason, "done");
+  } finally { db.sqlite.close(); }
+});
+
+test("limited history picks newest starts and validates pagination parameters", async () => {
+  const db = database();
+  try {
+    db.sqlite.exec(`INSERT INTO timesheets (id, user_id, project_id, activity_id, repo, description, begin)
+      VALUES (51, 2, 1, 1, 'recent', 'task', '2026-02-01T02:00:00Z'),
+             (52, 2, 1, 1, 'recent', 'task', '2026-02-01T02:00:00Z'),
+             (53, 2, 1, 1, 'recent', 'task', '2026-02-01T01:00:00Z');`);
+    const list = query => worker.fetch(new Request(`https://time-api.example.com/api/timesheets?${query}`, {
+      headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" },
+    }), { DB: db });
+    const latest = await list("repo=recent&limit=1");
+    assert.equal(latest.status, 200);
+    assert.deepEqual((await latest.json()).map(item => item.id), [52]);
+    for (const query of ["task=1", "view=attention", "limit=0", "limit=251", "limit=1&after=0"]) {
+      assert.equal((await list(query)).status, 400);
+    }
+  } finally { db.sqlite.close(); }
+});
+
+test("stale project and favorite IDs cannot delete replacements", async () => {
+  const db = database();
+  try {
+    db.sqlite.exec("UPDATE users SET role = 'admin' WHERE id = 2");
+    const headers = { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token", "content-type": "application/json" };
+    const request = (path, method, body) => {
+      const options = { method, headers };
+      if (body) options.body = JSON.stringify(body);
+      return worker.fetch(new Request(`https://time-api.example.com/api/${path}`, options), { DB: db });
+    };
+    for (const [resource, first, second] of [
+      ["projects", { name: "old" }, { name: "new" }],
+      ["recommended-tasks", { project: "etc", description: "old" }, { project: "etc", description: "new" }],
+    ]) {
+      const original = await request(resource, "POST", first);
+      assert.equal(original.status, 200);
+      const id = (await original.json()).id;
+      const stale = `${resource}/${id}`;
+      assert.equal((await request(stale, "DELETE")).status, 204);
+      const replacement = await request(resource, "POST", second);
+      assert.equal(replacement.status, 200);
+      assert.ok((await replacement.json()).id > id);
+      assert.equal((await request(stale, "DELETE")).status, 404);
+    }
+  } finally { db.sqlite.close(); }
+});

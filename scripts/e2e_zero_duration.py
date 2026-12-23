@@ -30,7 +30,7 @@ ENTRIES[-3]["task_id"] = 305
 
 
 def fixture(page, entries=ENTRIES):
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=entries))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=entries))
     page.add_init_script("""const RealDate = Date;
         const fixed = RealDate.parse('2026-10-14T02:00:00Z');
         window.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [fixed])); } static now() { return fixed; } };

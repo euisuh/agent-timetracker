@@ -14,7 +14,7 @@ def check_drilldown(page):
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.add_init_script("const OriginalDate=Date;window.Date=class extends OriginalDate{constructor(...args){super(...(args.length?args:['2026-10-14T12:00:00Z']));}static now(){return OriginalDate.parse('2026-10-14T12:00:00Z');}}")
     page.add_init_script("window.__pushes=0;const originalPush=history.pushState.bind(history);history.pushState=(...args)=>{window.__pushes++;return originalPush(...args);};")
-    page.route('**/api/timesheets', lambda route: route.fulfill(json=rows))
+    page.route('**/api/timesheets{,?*}', lambda route: route.fulfill(json=rows))
     page.goto(f'{BASE}/{ACTIVITY}', wait_until='networkidle')
     total = page.get_by_role('grid', name='Total activity')
     cell = total.get_by_role('gridcell', name='Oct 14: 2h 00m', exact=True)
@@ -90,7 +90,7 @@ def check_dst(page, day, now):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.add_init_script(f"const OriginalDate=Date;window.Date=class extends OriginalDate{{constructor(...args){{super(...(args.length?args:[{now!r}]));}}static now(){{return OriginalDate.parse({now!r});}}}}")
-    page.route('**/api/timesheets', lambda route: route.fulfill(json=[]))
+    page.route('**/api/timesheets{,?*}', lambda route: route.fulfill(json=[]))
     page.goto(f'{BASE}/#/activity', wait_until='networkidle')
     page.locator(f'[data-focus-id="activity:all:{day}"]').press('Enter')
     expect(page).to_have_url(f'{BASE}/#/?date={day}')

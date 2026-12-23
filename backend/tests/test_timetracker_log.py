@@ -284,7 +284,7 @@ def test_repo_recorded_at_start(monkeypatch):
             return [{"id": 1, "name": "project"}]
         if path == "/api/activities":
             return [{"id": 2, "name": "Assigned Task"}]
-        if path == "/api/timesheets?repo=repo":
+        if path == "/api/timesheets?repo=repo&limit=20":
             return []
         return {"id": 3}
 
@@ -352,7 +352,7 @@ def test_misclassification_warning(monkeypatch, capsys):
             return [{"id": 1, "name": "etc"}, {"id": 2, "name": "research"}]
         if path == "/api/activities":
             return [{"id": 3, "name": "Assigned Task"}]
-        if path == "/api/timesheets?repo=repo":
+        if path == "/api/timesheets?repo=repo&limit=20":
             return [{"project_id": 1}] * 11
         return {"id": 4}
 
@@ -879,3 +879,21 @@ def test_legacy_resume_rejects_a_null_root_that_already_continued(monkeypatch):
     monkeypatch.setattr(timetracker_log, "_request", request)
     monkeypatch.setattr(timetracker_log, "start_task", lambda *args: 99)
     assert timetracker_log.resume_task("model", "project", "task") == 99
+
+
+def test_legacy_resume_and_status_ignore_a_later_inserted_backdated_pause(monkeypatch):
+    entries = [
+        {"id": 10, "task_id": 10, "begin": "2026-12-23T01:00:00Z", "end": "2026-12-23T02:00:00Z",
+         "description": "task", "end_reason": "done"},
+        {"id": 11, "task_id": 10, "begin": "2026-12-23T08:00:00+09:00", "end": "2026-12-23T09:00:00+09:00",
+         "description": "task", "end_reason": "paused"},
+    ]
+
+    def request(method, *args):
+        assert method == "GET"
+        return entries
+
+    monkeypatch.setattr(timetracker_log, "_request", request)
+    monkeypatch.setattr(timetracker_log, "start_task", lambda *args: 99)
+    assert timetracker_log.resume_task("model", "project", "task") == 99
+    assert timetracker_log.status_report("model")["paused_tasks"] == 0

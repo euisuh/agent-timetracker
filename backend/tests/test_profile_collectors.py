@@ -98,3 +98,34 @@ def test_absent_work_dir_keeps_finish_payload_unchanged(monkeypatch, finish):
 
     finish("model", 7)
     assert patches == [{"identity": "2:7:2026-10-13T00:00:00Z", "end_reason": "done" if finish is timetracker_log.end_task else "paused"}]
+
+
+@pytest.mark.parametrize("command", ["end", "pause"])
+@pytest.mark.parametrize("agent", ["codex", "hermes", "claude"])
+def test_repeated_close_keeps_legacy_usage_inside_stored_window(monkeypatch, command, agent):
+    from datetime import datetime
+
+    begin, end = "2026-10-13T00:00:00Z", "2026-10-13T01:00:00Z"
+    expected_end = datetime.fromisoformat(end)
+    patches = []
+
+    def request(method, path, profile, body=None):
+        if method == "GET":
+            return {"id": 7, "user_id": 2, "begin": begin, "end": end}
+        patches.append(body["tokens_by_agent"])
+
+    def collect(since, until):
+        return {"input": 9 if until == expected_end else 999}
+
+    monkeypatch.setattr(timetracker_log, "_load_env", lambda: {})
+    monkeypatch.setattr(timetracker_log, "_request", request)
+    monkeypatch.setattr(timetracker_log.agent_tokens, "codex_tokens", lambda cwd, since, until: collect(since, until))
+    monkeypatch.setattr(timetracker_log.agent_tokens, "hermes_tokens", collect)
+    monkeypatch.setattr(timetracker_log, "_claude_transcript_tokens", lambda cwd, since, until: collect(since, until))
+    monkeypatch.setattr(timetracker_log, "_repo_name", lambda _: None)
+
+    for _ in range(2):
+        assert timetracker_log.main([command, agent, "7", "--work-dir", "/work"]) == 0
+    assert len(patches) == 2
+    assert patches[0] == patches[1]
+    assert all(usage == {"input": 9} for usage in patches[0].values())

@@ -49,4 +49,16 @@ test('report week change updates rendered rows and CSV, clearing restores this w
   assert.ok(report.outerHTML.includes(`value="${weekValue(weekStart())}"`));
   changeWeek('malformed');
   assert.ok(report.outerHTML.includes(`value="${weekValue(weekStart())}"`));
+  const empty = { entries: [], users: [], projects: [], activities: [] };
+  for (const status of ['Loading history…', 'History unavailable.']) {
+    downloaded = undefined;
+    const markup = renderReports(empty, { historyStatus: status });
+    assert.match(markup, /data-report-csv disabled/);
+    assert.match(markup, /data-report-raw-csv disabled/);
+    assert.ok(markup.includes(status));
+    assert.doesNotMatch(markup, /No entries this week/);
+    listeners.get('click')({ target: { matches: () => true } });
+    assert.equal(downloaded, undefined);
+  }
+
 });

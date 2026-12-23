@@ -33,6 +33,15 @@ jobs:
       - run: cd frontend && node --test
       - run: pip install pytest
       - run: python -m pytest backend/tests -q
+      - run: |
+          pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/trace-wheel" .
+          pip install "$RUNNER_TEMP"/trace-wheel/agent_trace-*.whl
+          printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"demo","usage":{"input_tokens":1,"output_tokens":2}}}' > "$RUNNER_TEMP/claude.jsonl"
+          agent-trace claude "$RUNNER_TEMP/claude.jsonl" > "$RUNNER_TEMP/trace.json"
+          agent-trace verify "$RUNNER_TEMP/trace.json"
+          agent-trace otlp "$RUNNER_TEMP/trace.json" > "$RUNNER_TEMP/otlp.json"
+          agent-trace viewer "$RUNNER_TEMP/trace-viewer"
+          agent-trace benchmark scripts/demo/delegation-runs.json
       - run: python3 -m pip install -r requirements-browser.txt
       - run: python3 -m playwright install --with-deps chromium
       - run: npm run test:browser

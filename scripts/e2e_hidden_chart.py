@@ -83,7 +83,7 @@ def check_timesheet_filters(page):
     for query, keys, total, hours, tokens in cases:
         page.evaluate("window.__calls = {}")
         page.goto(f"{BASE}/#/?{query}", wait_until="networkidle")
-        assert calls(page, "hoursByKindEntity") >= 1
+        page.wait_for_function("window.__calls?.hoursByKindEntity >= 1")
         page.locator("[data-chart-metric=hours]").click()
         assert_selection(page, keys, total, hours)
         page.locator("[data-chart-metric=tokens]").click()
@@ -119,7 +119,7 @@ def check_lifecycle(page):
     page.locator(".modal button.close").click()
     page.locator("button[data-theme]").click()
     zero.row(page, "1:301").click()
-    assert page.evaluate("document.querySelector('.modal').contains(document.activeElement)")
+    page.wait_for_function("document.querySelector('.modal')?.contains(document.activeElement)")
     draft = page.locator("[data-edit-task-form] input[name=description]")
     draft.fill("Draft stays during background refresh")
     page.evaluate("window.backgroundTick()")
@@ -132,6 +132,7 @@ def check_lifecycle(page):
     page.get_by_role("link", name="Projects", exact=True).click()
     expect(page.locator("[data-open-new-project]")).to_be_visible()
     page.goto(f"{BASE}/#/?date=2026-10-13", wait_until="networkidle")
+    expect(zero.row(page, "1:301")).to_be_visible()
     assert page.locator("#app").inner_html() == original
 
 

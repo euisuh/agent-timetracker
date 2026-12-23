@@ -16,7 +16,7 @@ def row(entry_id, begin, end, owner=1):
 def check_day(page, zone, day, now, rows, positions, marker, width, next_day=None):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
-    page.route('**/api/timesheets', lambda route: route.fulfill(json=rows))
+    page.route('**/api/timesheets{,?*}', lambda route: route.fulfill(json=rows))
     page.add_init_script(f"window.__fixtureNow={now!r};const OriginalDate=Date;window.Date=class extends OriginalDate{{constructor(...args){{super(...(args.length?args:[window.__fixtureNow]));}}static now(){{return OriginalDate.parse(window.__fixtureNow);}}}}")
     page.goto(f'{BASE}/#/calendar', wait_until='networkidle')
     expect(page.locator('.cal-block')).to_have_count(len(rows))

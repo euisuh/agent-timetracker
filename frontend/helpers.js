@@ -11,7 +11,7 @@ export function groupIntoTasks(entries, { ownerScoped = false } = {}) {
     map.get(key).segments.push(e);
   }
   return [...map.values()].map(t => {
-    t.segments.sort((a, b) => new Date(a.begin).getTime() - new Date(b.begin).getTime());
+    t.segments.sort((a, b) => Date.parse(a.begin) - Date.parse(b.begin) || a.id - b.id);
     const last = t.segments.at(-1);
     return { ...t, isRunning: last.end === null, firstBegin: t.segments[0].begin, lastEnd: last.end };
   }).sort((a, b) => new Date(b.firstBegin).getTime() - new Date(a.firstBegin).getTime());
@@ -43,12 +43,13 @@ export function matchesRepoKind(task, repoFilter, kindFilter) {
 export const repoOptions = tasks => [...new Set(tasks.map(task => task.segments.at(-1).repo).filter(Boolean))].sort();
 export const stableColorById = (id, palette) => palette[Math.abs(Number(id)) % palette.length];
 export function hoursByKindEntity(entries, activityIds, entityIds, now = Date.now()) {
+  const totals = new Map();
+  for (const entry of entries) {
+    const key = `${entry.activity_id}:${entry.user_id}`;
+    totals.set(key, (totals.get(key) ?? 0) + segmentDurationMs(entry, now) / 3600000);
+  }
   return activityIds.map(activityId => {
-    const entities = entityIds.map(id => ({
-      id,
-      hours: entries.filter(e => e.activity_id === activityId && e.user_id === id)
-        .reduce((total, entry) => total + segmentDurationMs(entry, now) / 3600000, 0),
-    }));
+    const entities = entityIds.map(id => ({ id, hours: totals.get(`${activityId}:${id}`) ?? 0 }));
     return { activityId, entities, hours: entities.reduce((total, entity) => total + entity.hours, 0) };
   });
 }
@@ -101,7 +102,7 @@ export function parseRoute(hash) {
   const validDate = /^\d{4}-\d{2}-\d{2}$/.test(date || '') && !date.startsWith('0000-') && Number.isFinite(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === date;
   const route = {
     page: routePages.has(page) ? page : 'not-found',
-    range: ['day', 'week', 'month'].includes(range) ? range : 'week',
+    range: ['day', 'week', 'month', 'all'].includes(range) ? range : 'week',
     projectFilter: params.get('project') || 'all',
     entityFilter: new Set((params.get('entity') || '').split(',').filter(Boolean).map(Number).filter(Number.isFinite)),
     search: params.get('q') || '',

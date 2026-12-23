@@ -227,10 +227,26 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   remain restricted to themselves.
   Date bounds apply to entry starts and compare instants, including legacy UTC
   timestamps with a space between the date and time.
+  Start a paginated read with `after=0`. Each response is an array of up to 250
+  entries ordered by ID, with every token row for each entry. Pass the last ID
+  as `after` until a page has fewer than 250 entries. The lower
+  `overlap_from` bound defaults to 30 days ago. An optional `overlap_to` is
+  exclusive. Open entries and intervals crossing the lower bound are included,
+  as are zero-duration entries that start inside the window. To load a whole task,
+  use `task=<id>` with the cursor in place of the overlap bounds.
+  The dashboard uses `view=current` to fetch the latest segment for each task
+  intersecting the window, plus running and recently paused tasks. The
+  `view=last-seen` and `view=attention` reads ignore overlap bounds. They return
+  the latest segment per owner and the latest segment of each running,
+  paused or recently auto-closed task, respectively. All three views use the
+  same cursor and ownership rules. Requests with `view` or `task` require
+  `after`. For an unpaged sample, use `limit=1` through `limit=250` to select
+  the newest matching starts, breaking ties by ID. Responses retain ID order.
+  The CLI uses `repo=<name>&limit=20` when checking the project assignment.
 - `GET /api/timesheets/{id}` — owner or admin.
 - `POST /api/timesheets` accepts optional `purpose` (`research`, `career`, `business`,
   `support`, or `null`); omitted means Unclassified. A resume inherits purpose
-  and rejects a supplied `purpose` key. The other accepted fields are `{"project": <id-or-name>, "activity": <id-or-name>, "description": "task text", "repo": <optional nonblank text>, "begin": <optional ISO 8601>}`. Send `{"resume_of": <entry id>, "identity": "<entry identity>"}` to create a segment with that entry's project, activity, description, repo, and task ID. The authenticated user owns the new entry; omitted `begin` means now. Resume rejects archived projects and a begin earlier than an existing segment's end.
+  and rejects a supplied `purpose` key. The other accepted fields are `{"project": <id-or-name>, "activity": <id-or-name>, "description": "task text", "repo": <optional nonblank text>, "begin": <optional ISO 8601>}`. Send `{"resume_of": <entry id>, "identity": "<entry identity>"}` to create a segment with that entry's owner, project, activity, description, repo, and task ID. This applies to admin resumes as well. New tasks belong to the authenticated user. Omitted `begin` means now. Resume rejects archived projects and returns `409` if the task is already running or the proposed start precedes an existing segment's end.
 - Lifecycle requests carry the entry snapshot as `identity`, formed from
   `user_id:task_id:begin` using the API's exact `begin` string and falling back
   to `id` when `task_id` is null. Include it in pause, end, reopen, and resume
@@ -280,7 +296,9 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
 - Stale open entries close at `begin + TIMETRACKER_STALE_HOURS` (deployed default 8; code fallback 2). The `*/15 * * * *` Worker cron
   performs the global sweep; starting an entry also sweeps that user's stale
   entries. GET is read-only. Responses mark closed entries with
-  `auto_closed: true` and `end_reason: "auto"`.
+  `auto_closed: true` and `end_reason: "auto"`. A later reason-only PATCH
+  preserves both fields and the estimated end. Supply an explicit `end` to
+  replace the estimate.
 
 Timesheet response:
 

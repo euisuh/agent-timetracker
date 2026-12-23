@@ -45,12 +45,15 @@ if ! prepare_attempt; then
 fi
 OUT="$ATTEMPT/export.sql"
 
-COUNTS_SQL='SELECT (SELECT count(*) FROM activities) AS activities,
+COUNTS_SQL="SELECT (SELECT count(*) FROM activities) AS activities,
   (SELECT count(*) FROM customers) AS customers, (SELECT count(*) FROM projects) AS projects,
   (SELECT count(*) FROM recommended_tasks) AS recommended_tasks,
   (SELECT count(*) FROM timesheet_tokens) AS timesheet_tokens, (SELECT count(*) FROM timesheets) AS timesheets,
   (SELECT count(*) FROM users) AS users, (SELECT count(*) FROM timesheet_id_sequence) AS timesheet_id_sequence,
-  (SELECT last_id FROM timesheet_id_sequence WHERE singleton = 1) AS last_id'
+  (SELECT last_id FROM timesheet_id_sequence WHERE singleton = 1) AS last_id,
+  (SELECT count(*) FROM metadata_id_sequences) AS metadata_id_sequences,
+  (SELECT last_id FROM metadata_id_sequences WHERE name = 'projects') AS projects_last_id,
+  (SELECT last_id FROM metadata_id_sequences WHERE name = 'recommended_tasks') AS recommended_tasks_last_id"
 source_counts() {
   "$WRANGLER" d1 execute timetracker --remote --json --command "$COUNTS_SQL" > "$1"
 }
@@ -72,4 +75,4 @@ mv "$OUT" "$FINAL" || fail "cannot publish export"
 OUT="$FINAL"
 echo "backup: $OUT ($(wc -c < "$OUT" | tr -d ' ') bytes)"
 
-find "$DEST" -name 'timetracker-*.sql' -type f -mtime "+$KEEP_DAYS" -print -delete
+find "$DEST" -maxdepth 1 -name 'timetracker-*.sql' -type f -mtime "+$KEEP_DAYS" -print -delete

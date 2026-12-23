@@ -19,7 +19,7 @@ def fixture(page):
         {**entry(103, 103, "Business alpha", project=1, age=4, ended=1), "user_id": 3, "purpose": "business", "repo": "alpha", "activity_id": 3, "tokens_input": 300},
         {**entry(104, 104, "Research elsewhere", project=2), "user_id": 2, "purpose": "research", "repo": "alpha", "activity_id": 3, "tokens_input": 100},
     ]
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=rows))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=rows))
 
 
 def total(page, expected):
@@ -81,7 +81,7 @@ def check_latest_full_task_metadata(page):
         {**entry(201, 201, "Old title", project=1, age=48, ended=47, reason="paused"), "repo": "old", "activity_id": 2, "purpose": "research"},
         {**entry(202, 201, "Latest title", project=1), "repo": "new", "activity_id": 3, "purpose": "business"},
     ]
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=rows))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=rows))
     old_date = rows[0]["begin"][:10]
     # Browser timezone is UTC so the historic date selects exactly one segment.
     page.goto(f"{BASE}/#/?{urlencode({'date': old_date, 'purpose': 'business', 'repo': 'new', 'kind': '3', 'q': 'Latest title'})}", wait_until="networkidle")

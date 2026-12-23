@@ -18,7 +18,7 @@ ENTRIES = [dict(row, project_id=1, activity_id=3, repo="alpha", purpose="researc
 
 
 def fixture(page):
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=ENTRIES))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=ENTRIES))
     page.add_init_script("""const RealDate = Date;
         const fixed = RealDate.parse('2026-10-14T02:00:00Z');
         window.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [fixed])); } static now() { return fixed; } };

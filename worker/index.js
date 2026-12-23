@@ -286,7 +286,7 @@ async function ownedEntry(db, entryId, user, includeStoredBegin = false) {
   return entry;
 }
 
-async function listedTimesheets(url, db, env, user) {
+async function listedTimesheets(url, db, user) {
   const requestedUser = url.searchParams.get("user");
   const conditions = [];
   const values = [];
@@ -325,6 +325,52 @@ async function listedTimesheets(url, db, env, user) {
       values.push(iso(value));
     }
   }
+  const after = url.searchParams.get("after");
+  const view = url.searchParams.get("view");
+  const task = url.searchParams.get("task");
+  const limit = url.searchParams.get("limit");
+  if (after == null && (view != null || task != null)) fail(400, "view and task require after");
+  if (limit != null && (after != null || !/^[1-9]\d*$/.test(limit) || Number(limit) > 250)) fail(400, "limit must be 1–250 and requires an unpaged request");
+  if (after != null) {
+    if (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) fail(400, "Invalid timesheet cursor");
+    conditions.push("t.id > ?");
+    values.push(Number(after));
+    const latest = (group) => `t.id = (SELECT segment.id FROM timesheets segment
+      WHERE segment.user_id = t.user_id ${group}
+      ORDER BY julianday(segment.begin) DESC, segment.id DESC LIMIT 1)`;
+    const latestTask = latest("AND COALESCE(segment.task_id, segment.id) = COALESCE(t.task_id, t.id)");
+    if (task != null) {
+      if (!/^[1-9]\d*$/.test(task) || !Number.isSafeInteger(Number(task))) fail(400, "Invalid task ID");
+      conditions.push("COALESCE(t.task_id, t.id) = ?");
+      values.push(Number(task));
+    } else if (view === "last-seen") {
+      conditions.push(latest(""));
+    } else if (view === "attention") {
+      conditions.push(latestTask, "(t.end IS NULL OR t.end_reason = 'paused' OR ((t.auto_closed = 1 OR t.end_reason = 'auto') AND julianday(t.end) >= julianday(?)))");
+      values.push(new Date(Date.now() - 14 * 86_400_000).toISOString());
+    } else {
+      const from = iso(url.searchParams.get("overlap_from") ?? new Date(Date.now() - 30 * 86_400_000).toISOString());
+      const to = url.searchParams.get("overlap_to");
+      const overlap = alias => `(${alias}.end IS NULL OR julianday(${alias}.end) > julianday(?) OR julianday(${alias}.begin) >= julianday(?))${to == null ? "" : ` AND julianday(${alias}.begin) < julianday(?)`}`;
+      if (view === "current") {
+        conditions.push(latestTask, `(EXISTS (SELECT 1 FROM timesheets segment
+          WHERE segment.user_id = t.user_id AND COALESCE(segment.task_id, segment.id) = COALESCE(t.task_id, t.id)
+          AND ${overlap("segment")}) OR t.end IS NULL OR (t.end_reason = 'paused' AND julianday(t.end) >= julianday(?)))`);
+      } else {
+        conditions.push(overlap("t"));
+      }
+      values.push(from, from);
+      if (to != null) values.push(iso(to));
+      if (view === "current") values.push(new Date(Date.now() - 86_400_000).toISOString());
+    }
+    return serializeTimesheets(await timesheetRows(db,
+      `t.id IN (SELECT t.id FROM timesheets t WHERE ${conditions.join(" AND ")} ORDER BY t.id LIMIT 250)`, values));
+  }
+  if (limit != null) {
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    return serializeTimesheets(await timesheetRows(db,
+      `t.id IN (SELECT t.id FROM timesheets t ${where} ORDER BY julianday(t.begin) DESC, t.id DESC LIMIT ?)`, [...values, Number(limit)]));
+  }
   return serializeTimesheets(await timesheetRows(db, conditions.join(" AND "), values));
 }
 
@@ -336,7 +382,10 @@ async function createProject(request, db) {
     const result = await query(db, "INSERT INTO customers (name) VALUES ('Internal')").run();
     customer = { id: result.meta.last_row_id };
   }
-  const result = await query(db, "INSERT INTO projects (name, customer_id) VALUES (?, ?)", name, customer.id).run();
+  const [result] = await db.batch([
+    query(db, "INSERT INTO projects (id, name, customer_id) VALUES ((SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM projects), 0)) + 1 FROM metadata_id_sequences WHERE name = 'projects'), ?, ?)", name, customer.id),
+    query(db, "UPDATE metadata_id_sequences SET last_id = (SELECT MAX(id) FROM projects) WHERE name = 'projects'"),
+  ]);
   return projectResponse(await first(db, "SELECT * FROM projects WHERE id = ?", result.meta.last_row_id));
 }
 
@@ -345,7 +394,10 @@ async function createRecommendedTask(request, db) {
   const description = requireText(payload, "description");
   if (!("project" in payload)) fail(400, "project is required");
   const project = await findNamed(db, "projects", payload.project, "project");
-  const result = await query(db, "INSERT INTO recommended_tasks (project_id, description, created_at) VALUES (?, ?, ?)", project.id, description, new Date().toISOString()).run();
+  const [result] = await db.batch([
+    query(db, "INSERT INTO recommended_tasks (id, project_id, description, created_at) VALUES ((SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM recommended_tasks), 0)) + 1 FROM metadata_id_sequences WHERE name = 'recommended_tasks'), ?, ?, ?)", project.id, description, new Date().toISOString()),
+    query(db, "UPDATE metadata_id_sequences SET last_id = (SELECT MAX(id) FROM recommended_tasks) WHERE name = 'recommended_tasks'"),
+  ]);
   const task = await first(db, "SELECT * FROM recommended_tasks WHERE id = ?", result.meta.last_row_id);
   return { ...task, created_at: outputDate(task.created_at) };
 }
@@ -364,12 +416,14 @@ async function createTimesheet(request, db, env, user) {
   const payload = await body(request);
   if ("resume_of" in payload && "purpose" in payload) fail(400, "Purpose cannot be supplied when resuming");
   const purpose = "purpose" in payload ? validPurpose(payload.purpose) : null;
-  await sweepStaleEntries(db, env, user.id);
   let source;
   if ("resume_of" in payload) {
     if (!isId(payload.resume_of)) fail(400, "Invalid resume_of");
     source = await ownedEntry(db, numberId(payload.resume_of), user, true);
     requireEntryIdentity(source, payload.identity);
+  }
+  await sweepStaleEntries(db, env, source?.user_id ?? user.id);
+  if (source) {
     if (await first(db, "SELECT 1 FROM timesheets WHERE user_id = ? AND COALESCE(task_id, id) = ? AND end IS NULL", source.user_id, source.task_id ?? source.id)) fail(409, "Task already has a running entry");
   }
   const description = source ? source.description : requireText(payload, "description");
@@ -387,15 +441,15 @@ async function createTimesheet(request, db, env, user) {
   const nextId = "(SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM timesheets), 0)) + 1 FROM timesheet_id_sequence)";
   const insert = source
     ? query(db, `INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, repo, purpose, begin)
-        SELECT ${nextId}, ?, source.project_id, source.activity_id, ?, source.description, source.repo, source.purpose, ?
+        SELECT ${nextId}, source.user_id, source.project_id, source.activity_id, ?, source.description, source.repo, source.purpose, ?
         FROM timesheets AS source JOIN projects ON projects.id = source.project_id
         WHERE source.id = ? AND source.user_id = ? AND COALESCE(source.task_id, source.id) = ? AND source.begin = ?
           AND projects.archived = 0
           AND NOT EXISTS (
             SELECT 1 FROM timesheets AS segment
-            WHERE segment.user_id IN (?, ?) AND COALESCE(segment.task_id, segment.id) = ?
+            WHERE segment.user_id = source.user_id AND COALESCE(segment.task_id, segment.id) = ?
               AND (segment.end IS NULL OR julianday(segment.end) > julianday(?))
-          )`, user.id, source.task_id ?? source.id, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.user_id, user.id, source.task_id ?? source.id, begin)
+          )`, source.task_id ?? source.id, begin, source.id, source.user_id, source.task_id ?? source.id, source.stored_begin, source.task_id ?? source.id, begin)
     : query(db, `INSERT INTO timesheets (id, user_id, project_id, activity_id, task_id, description, repo, purpose, begin)
         SELECT ${nextId}, ?, id, ?, ${nextId}, ?, ?, ?, ? FROM projects WHERE id = ? AND archived = 0`,
       user.id, activity.id, description, repo, purpose, begin, project.id);
@@ -581,7 +635,7 @@ async function patchTimesheet(request, db, env, user, entryId) {
     // A concurrent end may have committed since the read; keep the first end.
     statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ? WHERE id = ? AND end IS NULL", end, payload.end_reason ?? "done", entryId));
   } else if ("end_reason" in payload) {
-    statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ?", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
+    statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ? AND auto_closed = 0", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
   }
   if ("tokens_by_agent" in payload) {
     // Raise SQLite's integer overflow error inside the batch so all edits roll back.
@@ -693,7 +747,7 @@ async function route(request, env) {
   }
 
   if (pathname === "/api/timesheets") {
-    if (request.method === "GET") return response(await listedTimesheets(new URL(request.url), db, env, user));
+    if (request.method === "GET") return response(await listedTimesheets(new URL(request.url), db, user));
     if (request.method === "POST") return response(await createTimesheet(request, db, env, user));
   }
   const timesheetPath = /^\/api\/timesheets\/(\d+)$/.exec(pathname);

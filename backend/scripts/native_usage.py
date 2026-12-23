@@ -234,6 +234,7 @@ def native_v1_tokens(binding, since, until, *, codex_home=None):
         with _Store(codex_home) as store:
             root, turn, selected = _selection(store, binding)
             totals, seen, count = dict.fromkeys(COUNTER_KEYS, 0), {}, 0
+            response_times = {}
             for thread in selected:
                 trace = store.read(thread)
                 starts = {item["turn_id"]: item for item in trace["starts"]
@@ -257,15 +258,20 @@ def native_v1_tokens(binding, since, until, *, codex_home=None):
                         raise _Unavailable("identity_mismatch")
                     if record["root_turn_id"] != turn:
                         continue
-                    if record["timestamp"] >= until:
+                    if record["session_id"] != root or not _identity(record["response_id"]):
+                        raise _Unavailable("identity_mismatch")
+                    key = (root, record["response_id"])
+                    timestamp = record["timestamp"]
+                    if response_times.setdefault(key, timestamp) != timestamp:
+                        raise _Unavailable("conflicting_response")
+                    if timestamp >= until:
                         continue
-                    if record["session_id"] != root or record["turn_id"] not in starts or not _identity(record["response_id"]):
+                    if not _identity(record["turn_id"]) or record["turn_id"] not in starts:
                         raise _Unavailable("identity_mismatch")
                     try:
                         counters = normalize_usage(record["usage"])
                     except ValueError:
                         raise _Unavailable("invalid_usage") from None
-                    key = (record["session_id"], record["response_id"])
                     value = (thread, record["turn_id"], record["timestamp"], counters)
                     if key in seen:
                         if seen[key] != value:

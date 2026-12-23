@@ -1,5 +1,6 @@
 import { activityGridWeeks, clipToDay, dayKey, filterEntriesInRange, formatClock, formatDay, formatDuration, groupByDay, groupIntoTasks, groupTasksByDay, packColumns, segmentDurationMs, agentActivity, splitEntities, startOfWeek, taskKey, taskDurationMs, formatRoute, parseRoute, stableColorById, hoursByKindEntity, sevenDayHoursByAgent, taskStatus, liveTasks, taskMeta, matchesSearch, matchesRepoKind, repoOptions, purposeChoices, purposeLabel, taskIdentity, resolveTask, rangeStartMs, clipEntriesToWindow, packCalendarColumns, wallClockBlocks, zeroDurationEntriesInWindow } from './helpers.js';
 import { renderReports } from './reports.js';
+import { parseReportRoute, reportRange } from './report-helpers.js';
 
 /** @typedef {{id: number, name: string, description?: string | null, archived?: boolean}} DashboardProject */
 /** @typedef {{id: number, username: string, role?: string, active?: boolean, label: string, short: string, color: string}} DashboardUser */
@@ -70,12 +71,9 @@ window.addEventListener('hashchange', () => {
   const closing = state.modal && !parseRoute(location.hash).modal;
   Object.assign(state, { repoFilter: null, kindFilter: null, purposeFilter: null }, parseRoute(location.hash));
   state.calendarEntities = state.entityFilter.size ? new Set(state.entityFilter) : null;
+  loadRouteHistory();
   render();
   if (closing) restoreModalFocus();
-  if (state.page === 'activity' && history.state?.activityOpener) {
-    const opener = [.../** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-activity-cell]'))].find(cell => cell.dataset.focusId === history.state.activityOpener);
-    opener?.focus({ preventScroll: true });
-  }
 });
 let lastFocusedModal = null;
 let renderedModal = null;
@@ -85,6 +83,7 @@ function updateRoute(next, push = false) {
   const closing = state.modal && 'modal' in next && !next.modal;
   Object.assign(state, next);
   history[push ? 'pushState' : 'replaceState'](null, '', formatRoute(state));
+  loadRouteHistory();
   render();
   if (closing) restoreModalFocus();
 }
@@ -130,8 +129,11 @@ const entityLabel = username => ENTITY_LABELS[username] ?? username;
 const FEATURED_ENTITIES = ['admin', 'agent-claude-code', 'agent-codex'];
 const projectColor = id => `var(--cat-${(Number(id) % 6) + 1})`;
 const dateFromKey = key => new Date(`${key}T00:00:00`);
+const historyStart = new Date();
+historyStart.setHours(0, 0, 0, 0);
+historyStart.setDate(historyStart.getDate() - 30);
 function timesheetWindow(now) {
-  if (!state.dateFilter) return [rangeStartMs(state.range, now), now];
+  if (!state.dateFilter) return [state.range === 'all' ? historyStart.getTime() : rangeStartMs(state.range, now), now];
   const from = dateFromKey(state.dateFilter), to = dateFromKey(state.dateFilter);
   to.setDate(to.getDate() + 1);
   to.setHours(0, 0, 0, 0);
@@ -173,18 +175,125 @@ function renderTokenStats(task) {
 
 // Keep typing and modal drafts intact across successful or failed background reloads.
 const typingInField = () => $app.contains(document.activeElement) && document.activeElement.matches('input, select, textarea') || !!document.querySelector('.modal form');
+/** @type {TimesheetSegment[]} */
+let modalEntries = [];
+let modalHistoryKey = '';
+let activeHistoryKey = '';
 let loadSeq = 0;
+let loadController = new AbortController();
+let loadedWindow = '';
+let historyLoading = true;
+/** @type {TimesheetSegment[]} */
+let currentEntries = [];
+/** @type {TimesheetSegment[]} */
+let liveEntries = [];
+/** @type {TimesheetSegment[]} */
+let attentionEntries = [];
+function historyParams() {
+  const params = new URLSearchParams();
+  let from, to;
+  if (state.page === 'calendar') {
+    const days = calendarWeekDays();
+    from = days[0];
+    to = new Date(days.at(-1));
+    to.setDate(to.getDate() + 1);
+  } else if (state.page === 'reports') {
+    const report = parseReportRoute(location.hash), range = reportRange(report);
+    if (!range.error) {
+      from = dateFromKey(range.from);
+      to = dateFromKey(range.to);
+      to.setDate(to.getDate() + 1);
+      if (!report.from && !report.to) from.setDate(from.getDate() - 77);
+    }
+  } else if (state.page === 'activity') {
+    from = activityGridWeeks()[0][0];
+  } else if (state.dateFilter) {
+    from = dateFromKey(state.dateFilter);
+    to = new Date(from);
+    to.setDate(to.getDate() + 1);
+  }
+  if (!from && (state.page === 'timesheet' || state.page === 'agents')) from = historyStart;
+  if (from) params.set('overlap_from', from.toISOString());
+  if (to) params.set('overlap_to', to.toISOString());
+  return params;
+}
+const modalTaskId = () => /^(?:[1-9]\d*:)?([1-9]\d*)$/.exec(state.modal ?? '')?.[1] ?? '';
+const windowKey = (params = historyParams()) => `${state.page}|${params}`;
+function loadRouteHistory() {
+  const key = windowKey(), modalId = modalTaskId();
+  const routeKey = `${key}|${modalId}`;
+  if (activeHistoryKey === routeKey) return;
+  if (!modalId && loadedWindow === key && !historyLoading && !state.error) {
+    activeHistoryKey = routeKey;
+    modalHistoryKey = '';
+    modalEntries = [];
+    return;
+  }
+  void load();
+}
+
+/** @returns {Promise<TimesheetSegment[]>} */
+async function readHistory(params, signal) {
+  /** @type {TimesheetSegment[]} */
+  const entries = [];
+  let after = 0;
+  while (true) {
+    params.set('after', String(after));
+    /** @type {TimesheetSegment[]} */
+    const page = await api(`/api/timesheets?${params}`, { signal });
+    if (page.length < 250 && after === 0) return page;
+    if (page.length > 250) throw new Error('Invalid timesheet page size');
+    for (const entry of page) {
+      if (!Number.isSafeInteger(entry.id) || entry.id <= after) throw new Error('Timesheet cursor did not advance');
+      after = entry.id;
+      entries.push(entry);
+    }
+    if (page.length < 250) return entries;
+  }
+}
+
 async function load(silent = false) {
   const seq = ++loadSeq;
+  loadController.abort();
+  loadController = new AbortController();
+  const { signal } = loadController;
+  const params = historyParams(), key = windowKey(params), modalId = modalTaskId();
+  activeHistoryKey = `${key}|${modalId}`;
+  historyLoading = true;
+  const currentParams = new URLSearchParams(params);
+  currentParams.set('view', 'current');
   try {
-    const [projects, activities, users, entries, recommendedTasks] = await Promise.all([
-      api('/api/projects'), api('/api/activities'), api('/api/users'), api('/api/timesheets'), api('/api/recommended-tasks'),
+    const [projects, activities, users, entries, recommendedTasks, modalHistory, current, agents, attention] = await Promise.all([
+      api('/api/projects', { signal }), api('/api/activities', { signal }), api('/api/users', { signal }),
+      readHistory(params, signal), api('/api/recommended-tasks', { signal }),
+      modalId ? readHistory(new URLSearchParams({ task: modalId }), signal) : [],
+      state.page === 'timesheet' ? readHistory(currentParams, signal) : [],
+      state.page === 'agents' ? readHistory(new URLSearchParams({ view: 'last-seen' }), signal) : [],
+      state.page === 'reports' ? readHistory(new URLSearchParams({ view: 'attention' }), signal) : [],
     ]);
     if (seq !== loadSeq) return;
+    const live = liveTasks(groupIntoTasks(state.page === 'agents' ? entries : current, { ownerScoped: true }));
+    const ids = new Set(live.map(task => String(task.segments.at(-1).task_id ?? task.segments.at(-1).id)));
+    const liveHistory = await Promise.all([...ids].map(task => readHistory(new URLSearchParams({ task }), signal)));
+    if (seq !== loadSeq) return;
+    const liveKeys = new Set(live.map(stableId));
+    liveEntries = liveHistory.flat().filter(entry => liveKeys.has(taskIdentity(entry)));
+    currentEntries = current;
+    attentionEntries = attention;
+    loadedWindow = key;
+    historyLoading = false;
     state.projects = projects;
     state.activities = activities;
     state.users = users.map(u => ({ ...u, label: entityLabel(u.username), short: entityLabel(u.username), color: stableColorById(u.id, colors) }));
-    state.entries = entries;
+    if (state.page === 'agents') {
+      const visible = new Map(entries.map(entry => [entry.id, entry]));
+      for (const entry of [...agents, ...liveEntries]) visible.set(entry.id, entry);
+      state.entries = [...visible.values()];
+    } else {
+      state.entries = entries;
+    }
+    modalEntries = modalHistory;
+    modalHistoryKey = modalId;
     state.recommendedTasks = recommendedTasks;
     state.error = '';
     state.lastUpdated = Date.now();
@@ -194,6 +303,8 @@ async function load(silent = false) {
     }
   } catch (error) {
     if (seq !== loadSeq) return;
+    historyLoading = false;
+    loadController.abort();
     state.error = `Could not load live data: ${error.message}`;
     state.stale = silent;
     if (!state.pending.has('modal-form')) {
@@ -235,14 +346,14 @@ function renderSidebar(theme) {
   </nav>`;
 }
 function renderTimesheetFilters(range) {
-  const repos = repoOptions(groupIntoTasks(state.entries, { ownerScoped: true }));
+  const repos = repoOptions(groupIntoTasks(currentEntries, { ownerScoped: true }));
   const unknownRepo = state.repoFilter && !repos.includes(state.repoFilter);
   if (unknownRepo) repos.push(state.repoFilter);
   const unknownKind = state.kindFilter != null && !state.activities.some(a => String(a.id) === state.kindFilter);
   return `<div class="filters">
     ${state.dateFilter
       ? `<button class="chip active" data-clear-date>${escapeHtml(formatDay(dateFromKey(state.dateFilter).toISOString()))} ✕</button>`
-      : `<div class="segmented">${['day', 'week', 'month'].map(r => `<button class="${range === r ? 'active' : ''}" data-range="${r}" data-focus-id="range:${r}">${r[0].toUpperCase() + r.slice(1)}</button>`).join('')}</div>`}
+      : `<div class="segmented">${['day', 'week', 'month', 'all'].map(r => `<button class="${range === r ? 'active' : ''}" data-range="${r}" data-focus-id="range:${r}">${r === 'all' ? 'Loaded history' : r[0].toUpperCase() + r.slice(1)}</button>`).join('')}</div>`}
     <select class="filter-select" data-project-filter aria-label="Filter project"><option value="all">All projects</option>${activeProjects().map(p => `<option value="${p.id}" ${state.projectFilter === String(p.id) ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}${state.projects.some(p => p.archived) ? `<optgroup label="Archived">${state.projects.filter(p => p.archived).map(p => `<option value="${p.id}" ${state.projectFilter === String(p.id) ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}</optgroup>` : ''}</select>
   </div>
   <select class="filter-select" data-repo-filter data-focus-id="repo-filter" aria-label="Filter repository"><option value="all"${state.repoFilter == null ? ' selected' : ''}>All repositories</option><option value="repo:"${state.repoFilter === '' ? ' selected' : ''}>Unspecified</option>${repos.map(repo => `<option value="repo:${escapeHtml(repo)}"${state.repoFilter === repo ? ' selected' : ''}>${unknownRepo && state.repoFilter === repo ? 'Unknown: ' : ''}${escapeHtml(repo)}</option>`).join('')}</select>
@@ -384,7 +495,7 @@ function renderAgentsPage() {
       <span class="status ${a.working ? 'running' : 'completed'}"><i class="status-dot"></i>${a.working ? 'Working' : 'Idle'}</span>
       <div class="trow-main"><strong><i class="dot" style="--entity:${u.color}"></i>${escapeHtml(u.label)}</strong><span class="hint">${escapeHtml(open ? open.description : hint)}</span>${open ? `<span class="hint">${escapeHtml(hint)}</span>` : ''}</div>
       <strong class="agent-hours">${hours.get(a.id).toFixed(1)}h <span class="hint">7d</span></strong>
-      ${open ? `<span class="trow-dur" data-elapsed="${escapeHtml(taskKey(open))}" data-task-key="${escapeHtml(taskIdentity(open))}">${formatDuration(taskDurationMs({ segments: state.entries.filter(e => taskIdentity(e) === taskIdentity(open)) }))}</span>` : ''}
+      ${open ? `<span class="trow-dur" data-elapsed="${escapeHtml(taskKey(open))}" data-task-key="${escapeHtml(taskIdentity(open))}">${formatDuration(taskDurationMs({ segments: liveEntries.filter(e => taskIdentity(e) === taskIdentity(open)) }))}</span>` : ''}
     </a>`;
   }).join('');
   // Scale against all working agents, so a full bar means "every working agent is here".
@@ -513,7 +624,7 @@ function dayHeading(key, now) {
 }
 const DAY_PREVIEW = 6;
 function renderTaskGroups(tasks, now) {
-  if (!tasks.length) return `<section class="panel card"><div class="empty">${state.entries.length ? 'No tasks match the current filters.' : 'No entries yet'}</div></section>`;
+  if (!tasks.length) return `<section class="panel card"><div class="empty">${state.entries.length || state.dateFilter ? 'No tasks match the current filters.' : 'No entries yet'}</div></section>`;
   // A search is a hunt for a specific row — collapsing would hide the hit.
   const collapsible = !state.search.trim();
   return groupTasksByDay(tasks).map(([key, dayTasks]) => {
@@ -530,7 +641,7 @@ function renderTaskGroups(tasks, now) {
 }
 function renderTimesheetPage(allTasks, now) {
   const matchesPurpose = task => !state.purposeFilter || (task.segments.at(-1).purpose ?? 'unclassified') === state.purposeFilter;
-  const live = liveTasks(allTasks, now).filter(matchesPurpose);
+  const live = liveTasks(groupIntoTasks(liveEntries, { ownerScoped: true }), now).filter(matchesPurpose);
   const selectedTasks = allTasks.filter(task => {
     const last = task.segments.at(-1);
     if (!matchesPurpose(task) || !matchesRepoKind(task, state.repoFilter, state.kindFilter)) return false;
@@ -540,39 +651,50 @@ function renderTimesheetPage(allTasks, now) {
   });
   const selectedIds = new Set(selectedTasks.map(stableId));
   const allTasksById = new Map(allTasks.map(task => [stableId(task), task]));
+  const [from, to] = timesheetWindow(now);
   const ranged = state.dateFilter
     ? state.entries.filter(e => dayKey(new Date(e.begin)) === state.dateFilter)
-    : filterEntriesInRange(state.entries, state.range, now);
-  const [from, to] = timesheetWindow(now);
+    : state.range === 'all' ? state.entries.filter(entry => Date.parse(entry.begin) >= from && Date.parse(entry.begin) <= to) : filterEntriesInRange(state.entries, state.range, now);
   const selectedEntries = clipEntriesToWindow(state.entries, from, to, now).filter(entry => selectedIds.has(taskIdentity(entry)));
   const positiveIds = new Set(selectedEntries.map(taskIdentity));
   // Preserve existing clipped-task metadata when zero segments share a task.
   const zeroEntries = zeroDurationEntriesInWindow(state.entries, from, to)
     .filter(entry => selectedIds.has(taskIdentity(entry)) && !positiveIds.has(taskIdentity(entry)));
   const tokenEntries = ranged.filter(entry => selectedIds.has(taskIdentity(entry)));
+  const durations = new Map();
+  const tokens = new Map();
+  const dimensionKey = (userId, projectId) => `${userId}:${projectId}`;
+  for (const entry of selectedEntries) {
+    const key = dimensionKey(entry.user_id, entry.project_id);
+    durations.set(key, (durations.get(key) ?? 0) + segmentDurationMs(entry, now));
+  }
+  for (const entry of tokenEntries) {
+    if (!entry.tokens_by_agent?.length) {
+      const key = dimensionKey(entry.user_id, entry.project_id);
+      tokens.set(key, (tokens.get(key) ?? 0) + segmentTokens(entry));
+      continue;
+    }
+    for (const row of entry.tokens_by_agent) {
+      const key = dimensionKey(row.user_id, entry.project_id);
+      const count = (row.input ?? 0) + (row.output ?? 0) + (row.reasoning ?? 0) + (row.cache_read ?? 0) + (row.cache_write ?? 0);
+      tokens.set(key, (tokens.get(key) ?? 0) + count);
+    }
+  }
   const perEntity = state.users.map(u => {
-    const parts = state.projects.map(p => ({ label: p.name, color: projectColor(p.id), ms: selectedEntries.filter(e => e.user_id === u.id && e.project_id === p.id).reduce((n, e) => n + segmentDurationMs(e, now), 0) }));
+    const parts = state.projects.map(p => ({ label: p.name, color: projectColor(p.id), ms: durations.get(dimensionKey(u.id, p.id)) ?? 0 }));
     return { ...u, parts, ms: parts.reduce((n, x) => n + x.ms, 0) };
   });
   const total = perEntity.reduce((n, u) => n + u.ms, 0);
   const perProject = state.projects.map(p => {
-    const parts = state.users.map(u => ({ label: u.label, color: u.color, ms: selectedEntries.filter(e => e.project_id === p.id && e.user_id === u.id).reduce((n, e) => n + segmentDurationMs(e, now), 0) }));
+    const parts = state.users.map(u => ({ label: u.label, color: u.color, ms: durations.get(dimensionKey(u.id, p.id)) ?? 0 }));
     return { id: p.id, label: p.name, short: p.name, color: projectColor(p.id), parts, ms: parts.reduce((n, x) => n + x.ms, 0) };
   });
-  const entityTokenSum = (u, entries) => entries.reduce((sum, entry) => {
-    if (entry.tokens_by_agent?.length) {
-      const row = entry.tokens_by_agent.find(item => item.user_id === u.id);
-      return sum + (row ? ['input', 'output', 'reasoning', 'cache_read', 'cache_write'].reduce((total, key) => total + (row[key] ?? 0), 0) : 0);
-    }
-    return sum + (entry.user_id === u.id ? segmentTokens(entry) : 0);
-  }, 0);
   const perEntityTokens = state.users.map(u => {
-    const parts = state.projects.map(p => ({ label: p.name, color: projectColor(p.id), tokens: entityTokenSum(u, tokenEntries.filter(e => e.project_id === p.id)) }));
+    const parts = state.projects.map(p => ({ label: p.name, color: projectColor(p.id), tokens: tokens.get(dimensionKey(u.id, p.id)) ?? 0 }));
     return { ...u, parts, tokens: parts.reduce((n, x) => n + x.tokens, 0) };
   });
   const perProjectTokens = state.projects.map(p => {
-    const projectEntries = tokenEntries.filter(e => e.project_id === p.id);
-    const parts = state.users.map(u => ({ label: u.label, color: u.color, tokens: entityTokenSum(u, projectEntries) }));
+    const parts = state.users.map(u => ({ label: u.label, color: u.color, tokens: tokens.get(dimensionKey(u.id, p.id)) ?? 0 }));
     return { id: p.id, label: p.name, short: p.name, color: projectColor(p.id), parts, tokens: parts.reduce((n, x) => n + x.tokens, 0) };
   });
   const kindRows = hoursByKindEntity(selectedEntries, state.activities.map(a => a.id), state.users.map(u => u.id), now).map(row => {
@@ -593,7 +715,7 @@ function renderTimesheetPage(allTasks, now) {
 }
 function render() {
   const active = /** @type {FocusTarget} */ (document.activeElement);
-  const focusId = active?.dataset.focusId;
+  const focusId = active?.dataset.focusId || (state.page === 'activity' && active === document.body ? history.state?.activityOpener : null);
   /** @type {[number | null | undefined, number | null | undefined] | null} */
   const selection = active?.selectionStart === null ? null : [active?.selectionStart, active?.selectionEnd];
   if (!state.users.length) {
@@ -602,14 +724,22 @@ function render() {
     return;
   }
   const now = Date.now();
-  const allTasks = groupIntoTasks(state.entries, { ownerScoped: true });
+  const windowReady = loadedWindow === windowKey();
+  const lifecycle = new Map(currentEntries.map(entry => [entry.id, entry]));
+  for (const entry of liveEntries) lifecycle.set(entry.id, entry);
+  const allTasks = groupIntoTasks([...lifecycle.values()], { ownerScoped: true });
+  const modalId = modalTaskId();
+  const modalTasks = modalId && modalId === modalHistoryKey ? groupIntoTasks(modalEntries, { ownerScoped: true }) : [];
+  const modalTask = state.modal && resolveTask(modalTasks, state.modal);
 
-  const pageBody = state.page === 'projects' ? renderManagementPage()
+  const waiting = historyLoading ? '<p class="loading" role="status">Loading history…</p>' : '<p class="empty">History unavailable.</p>';
+  const pageBody = state.page === 'reports' ? renderReports(windowReady ? state : { ...state, entries: [] }, { includePurpose: true, ownerScoped: true, onDatesChanged: () => { loadRouteHistory(); render(); }, historyStatus: windowReady ? '' : waiting, attentionEntries })
+    : !windowReady ? waiting
+    : state.page === 'projects' ? renderManagementPage()
     : state.page === 'favorites' ? renderRecommendedPage()
     : state.page === 'activity' ? renderActivityPage()
     : state.page === 'calendar' ? renderCalendarPage()
     : state.page === 'agents' ? renderAgentsPage()
-    : state.page === 'reports' ? renderReports(state, { includePurpose: true, ownerScoped: true })
     : state.page === 'not-found' ? `<section class="card"><div class="empty">Page not found.</div></section>`
     : renderTimesheetPage(allTasks, now);
 
@@ -630,12 +760,13 @@ function render() {
     <div class="content">
       ${renderTopbar()}
       <div class="content-body">
-        <div aria-live="polite">${state.stale ? `<div class="stale">Updated ${formatClock(new Date(state.lastUpdated))} · <button class="action" data-retry>Retry</button></div>` : state.error ? `<div class="error">${escapeHtml(state.error)}</div>` : ''}</div>
+        <div aria-live="polite">${state.stale && windowReady ? `<div class="stale">Updated ${formatClock(new Date(state.lastUpdated))} · <button class="action" data-retry>Retry</button></div>` : state.error ? `<div class="error">${escapeHtml(state.error)} ${!windowReady ? '<button class="action" data-retry>Retry</button>' : ''}</div>` : ''}</div>
+        ${state.page === 'timesheet' && !state.dateFilter ? `<p class="hint">Showing history since ${escapeHtml(historyStart.toLocaleDateString())} · <button class="action" data-load-older data-focus-id="load-older">Load older</button></p>` : ''}
         ${pageBody}
       </div>
     </div>
-  </div>${renderModal(allTasks)}`;
-  bind(allTasks);
+  </div>${renderModal(modalTasks)}`;
+  bind(modalTask ? [...allTasks.filter(task => task.key !== modalTask.key), modalTask] : allTasks);
   /** @type {HTMLFormElement} */
   const restoredForm = draft && document.querySelector(draft.selector);
   if (restoredForm && restoredForm.dataset.projectId === draft.projectId && restoredForm.dataset.taskId === draft.taskId) {
@@ -670,6 +801,7 @@ function renderModal(tasks) {
     return `<div class="modal-bg" data-close><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title">Rename project</h2><button class="close" aria-label="Close" data-close>×</button></div><form data-rename-project-form data-project-id="${proj.id}"><div class="modal-body"><label>Project name<input name="name" required maxlength="120" value="${escapeHtml(proj.name)}"></label><label>Project description<input name="description" maxlength="240" value="${escapeHtml(proj.description ?? '')}"></label></div><div class="modal-actions"><button type="button" class="action" data-close>Cancel</button><button class="primary">Save</button></div></form></div></div>`;
   }
   const task = resolveTask(tasks, state.modal);
+  if (!task && modalTaskId() && historyLoading) return '';
   if (!task) return `<div class="modal-bg" data-close><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title">Task unavailable</h2><button class="close" aria-label="Close" data-close>×</button></div><div class="modal-body"><p class="error" role="alert">Task link is missing or ambiguous. Close this window and choose a task from the list.</p></div></div></div>`;
   const s = status(task), u = user(task.user_id);
   const tokensTotal = task.segments.reduce((sum, seg) => sum + segmentTokens(seg), 0);
@@ -714,6 +846,10 @@ function bind(tasks) {
   document.querySelectorAll('[data-range]').forEach((/** @type {HTMLElement} */ el) => el.onclick = () => updateRoute({ range: el.dataset.range }));
   document.querySelectorAll('[data-week-nav]').forEach((/** @type {HTMLElement} */ el) => el.onclick = () => { const v = el.dataset.weekNav; updateRoute({ calendarWeekOffset: v === '0' ? 0 : state.calendarWeekOffset + Number(v) }); });
   document.querySelectorAll('[data-calendar-day]').forEach((/** @type {HTMLElement} */ el) => el.onclick = () => { location.hash = `#/?date=${el.dataset.calendarDay}`; });
+  document.querySelector('[data-load-older]')?.addEventListener('click', () => {
+    historyStart.setDate(historyStart.getDate() - 30);
+    updateRoute({ range: 'all' });
+  });
   document.querySelector('[data-clear-date]')?.addEventListener('click', () => updateRoute({ dateFilter: null }));
   document.querySelectorAll('[data-calendar-entity]').forEach((/** @type {HTMLInputElement} */ el) => el.onchange = () => {
     const id = Number(el.dataset.calendarEntity);
@@ -954,7 +1090,7 @@ function moveActivityFocus(event) {
 function tickElapsed() {
   const labels = document.querySelectorAll('[data-elapsed]');
   if (!labels.length) return;
-  const tasks = new Map(groupIntoTasks(state.entries, { ownerScoped: true }).map(task => [stableId(task), task]));
+  const tasks = new Map(groupIntoTasks(liveEntries, { ownerScoped: true }).map(task => [stableId(task), task]));
   const now = Date.now(), [from, to] = timesheetWindow(now);
   const scopedTasks = new Map(groupIntoTasks(clipEntriesToWindow(state.entries, from, to, now), { ownerScoped: true }).map(task => [stableId(task), task]));
   labels.forEach((/** @type {HTMLElement} */ el) => {

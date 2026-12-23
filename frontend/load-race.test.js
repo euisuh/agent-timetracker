@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
-import { stableColorById } from './helpers.js';
+import { groupIntoTasks, liveTasks, stableColorById, taskIdentity } from './helpers.js';
+import { parseReportRoute, reportRange } from './report-helpers.js';
 
 const PATHS = {
   projects: '/api/projects', activities: '/api/activities', users: '/api/users',
-  entries: '/api/timesheets', recommendedTasks: '/api/recommended-tasks',
+  entries: '/api/timesheets?after=0', recommendedTasks: '/api/recommended-tasks',
 };
 const KEYS = Object.keys(PATHS);
 
@@ -17,7 +18,7 @@ const apiSource = app.match(/const api = async [\s\S]*?\n\};/)?.[0];
 const loadStart = app.indexOf('const typingInField');
 const loadEnd = app.indexOf('\n}\n', app.indexOf('async function load(')) + 2;
 assert.ok(apiSource && loadStart >= 0 && loadEnd > loadStart, 'api/load source not found in app.js');
-const loadSource = `${apiSource}\n${app.slice(loadStart, loadEnd)}\n;({ load })`;
+const loadSource = `${apiSource}\n${app.slice(loadStart, loadEnd)}\n;({ load, historyParams, loadRouteHistory, modalHistory: () => modalEntries })`;
 
 const e1 = { id: 1, begin: '2026-10-14T01:00:00Z', end: '2026-10-14T02:00:00Z' };
 const e2 = { id: 2, begin: '2026-10-14T03:00:00Z', end: null };
@@ -31,10 +32,15 @@ function setup() {
     projects: [{ id: 1 }], activities: [{ id: 1 }], users: [], entries: [seeded], recommendedTasks: [{ id: 1 }],
   };
   const response = data => ({ ok: true, status: 200, type: 'basic', redirected: false, json: async () => data });
-  const fetch = path => new Promise((resolve, reject) => { (calls[path] ??= []).push({ resolve: data => resolve(response(data)), reject }); });
+  const fetch = (path, { signal }) => new Promise((resolve, reject) => { (calls[path] ??= []).push({ resolve: data => resolve(response(data)), reject, signal }); });
   const activeElement = { matches: () => true };
-  const { load } = runInNewContext(loadSource, {
-    state: env.state, fetch, Date: { now: () => env.now },
+  const { load, historyParams, loadRouteHistory, modalHistory } = runInNewContext(loadSource, {
+    state: env.state, fetch, URLSearchParams, AbortController,
+    groupIntoTasks, liveTasks, taskIdentity, stableId: task => task.key,
+    historyStart: new Date('2026-09-14T00:00:00Z'),
+    Date: class extends Date { static now() { return env.now; } },
+    dateFromKey: key => new Date(`${key}T00:00:00`),
+    location: env.location = { hash: '' }, parseReportRoute, reportRange,
     render: () => { env.renders++; },
     entityLabel: username => username, stableColorById, colors: ['c1', 'c2'],
     $app: { contains: el => env.typing && el === activeElement },
@@ -50,6 +56,9 @@ function setup() {
     });
     return { done, settle };
   };
+  env.historyParams = historyParams;
+  env.loadRouteHistory = loadRouteHistory;
+  env.modalHistory = modalHistory;
   env.published = () => structuredClone(Object.fromEntries(KEYS.map(key => [key, env.state[key]])));
   return env;
 }
@@ -57,6 +66,7 @@ function setup() {
 test('older success resolving after a newer load is dropped', async () => {
   const env = setup();
   const a = env.start(true), b = env.start(false);
+  assert.equal(env.calls[PATHS.entries][0].signal.aborted, true);
   env.now = 2000;
   b.settle({ entries: [e1, e2] });
   await b.done;
@@ -180,4 +190,58 @@ test('silent loads publish but do not render while typing or a modal form is ope
     await loud.done;
     assert.equal(env.renders, 1, field);
   }
+});
+
+test('history load walks the cursor before publishing entries', async () => {
+  const env = setup();
+  const load = env.start(false);
+  const page = Array.from({ length: 250 }, (_, index) => ({ ...e1, id: index + 1 }));
+  load.settle({ entries: page });
+  while (!env.calls['/api/timesheets?after=250']) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(env.state.entries, [seeded]);
+  env.calls['/api/timesheets?after=250'][0].resolve([{ ...e2, id: 251 }]);
+  await load.done;
+  assert.equal(env.state.entries.length, 251);
+  assert.equal(env.state.entries.at(-1).id, 251);
+});
+
+test('closing a loaded task detail reuses the current history window', async () => {
+  const env = setup();
+  env.state.modal = '1:9';
+  const load = env.start(false);
+  env.calls['/api/timesheets?task=9&after=0'][0].resolve([seeded]);
+  load.settle({ entries: [seeded] });
+  await load.done;
+
+  env.state.modal = null;
+  env.loadRouteHistory();
+  assert.equal(env.calls[PATHS.entries].length, 1);
+  assert.equal(env.modalHistory().length, 0);
+
+  env.state.modal = '1:9';
+  env.loadRouteHistory();
+  assert.equal(env.calls['/api/timesheets?task=9&after=0'].length, 2);
+});
+
+test('report navigation requests selected historical dates and an exclusive local end', () => {
+  const env = setup();
+  assert.equal(String(env.historyParams()), '');
+  env.state.page = 'reports';
+  env.location.hash = '#/reports?report_from=2020-10-24&report_to=2020-10-25';
+  const bounds = env.historyParams();
+  assert.equal(bounds.get('overlap_from'), new Date('2020-10-24T00:00:00').toISOString());
+  assert.equal(bounds.get('overlap_to'), new Date('2020-10-26T00:00:00').toISOString());
+});
+
+test('timesheet history sends a lower bound and rejects a repeated full page', async () => {
+  const env = setup();
+  const load = env.start(false);
+  const page = Array.from({ length: 250 }, (_, index) => ({ ...e1, id: index + 1 }));
+  load.settle({ entries: page });
+  while (!env.calls['/api/timesheets?after=250']) await new Promise(resolve => setImmediate(resolve));
+  env.calls['/api/timesheets?after=250'][0].resolve(page);
+  await load.done;
+  assert.match(env.state.error, /cursor did not advance/);
+  env.state.page = 'timesheet';
+  assert.equal(env.historyParams().get('overlap_from'), '2026-09-14T00:00:00.000Z');
 });

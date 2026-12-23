@@ -15,6 +15,13 @@
 <main>
   <h1>Offline trace explorer</h1>
   <label>Trace report (JSON)<input id="trace-file" type="file" accept=".json,application/json"></label>
+  <label>Comparison trace (JSON, optional)<input id="comparison-file" type="file" accept=".json,application/json"></label>
+  <p id="comparison-status" role="status"></p>
+  <table id="comparison" hidden>
+    <caption>Trace comparison</caption>
+    <thead><tr><th scope="col">Metric</th><th scope="col">Trace</th><th scope="col">Comparison</th><th scope="col">Change</th></tr></thead>
+    <tbody id="comparison-rows"></tbody>
+  </table>
   <label>Search by thread or event<input id="trace-search" type="search" disabled></label>
   <p id="trace-status" role="status"></p>
   <table>

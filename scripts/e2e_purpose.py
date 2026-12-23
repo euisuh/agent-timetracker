@@ -17,7 +17,7 @@ def fixture(page):
     edit.fixture(page)
     rows = [dict(row, purpose="research" if row["task_id"] == 101 else None) for row in edit.ENTRIES]
     rows.append(dict(edit.entry(106, 106, "business purpose fixture", project=1), purpose="business"))
-    page.route("**/api/timesheets", lambda route: route.fulfill(json=rows))
+    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=rows))
     return rows
 
 
@@ -41,7 +41,7 @@ def check_task_and_favorite(page):
             route.fulfill(json=rows)
 
     page.route("**/api/timesheets/*", patch)
-    page.route("**/api/timesheets", timesheets)
+    page.route("**/api/timesheets{,?*}", timesheets)
     form = edit.open_archived(page)
     expect(form.locator("select[name=purpose]")).to_have_value("research")
     form.locator("select[name=purpose]").select_option("career")

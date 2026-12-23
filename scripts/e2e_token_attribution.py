@@ -23,7 +23,7 @@ def fixture(page, breakdown=False):
             {'user_id': 1, 'input': 3, 'output': 2, 'reasoning': 0, 'cache_read': 0, 'cache_write': 0},
         ] if breakdown else []),
     }
-    page.route('**/api/timesheets', lambda route: route.fulfill(json=[row]))
+    page.route('**/api/timesheets{,?*}', lambda route: route.fulfill(json=[row]))
 
 
 def check(page, width, breakdown):

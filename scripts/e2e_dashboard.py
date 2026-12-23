@@ -103,12 +103,17 @@ def check_auto_closed_tag(page):
 
 def check_refile(page):
     page.goto(BASE, wait_until="networkidle")
+    for button in page.locator(".day-more").all():
+        button.click()
     page.get_by_text("multi segment fixture").first.click()
     page.locator("[data-edit-task-form] select[name=project]").select_option("3")
     page.locator("[data-edit-task-form]").evaluate("form => form.requestSubmit()")
     page.wait_for_timeout(100)
     patches = page.evaluate("fetch('/api/patches').then(res => res.json())")
-    assert patches == [{"id": 5, "body": {"project": 3}}]
+    assert len(patches) == 1
+    assert patches[0]["id"] == 5 and patches[0]["body"] == {"project": 3}
+    assert patches[0]["query"]["task"] == "4" and patches[0]["query"]["owner"] == "2"
+    assert patches[0]["query"]["begin"]
 
 
 def check_reports(page):
@@ -183,7 +188,7 @@ def main(argv):
         for name, description in CHECKS.items():
             print(f"{name}: {description}")
         return 0
-    selected = args.check or ["smoke"]
+    selected = args.check or CHECKS
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=chromium_path())
         for name in selected:
