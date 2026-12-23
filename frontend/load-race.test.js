@@ -18,7 +18,7 @@ const apiSource = app.match(/const api = async [\s\S]*?\n\};/)?.[0];
 const loadStart = app.indexOf('const typingInField');
 const loadEnd = app.indexOf('\n}\n', app.indexOf('async function load(')) + 2;
 assert.ok(apiSource && loadStart >= 0 && loadEnd > loadStart, 'api/load source not found in app.js');
-const loadSource = `${apiSource}\n${app.slice(loadStart, loadEnd)}\n;({ load, historyParams, loadRouteHistory })`;
+const loadSource = `${apiSource}\n${app.slice(loadStart, loadEnd)}\n;({ load, historyParams, loadRouteHistory, modalHistory: () => modalEntries })`;
 
 const e1 = { id: 1, begin: '2026-10-14T01:00:00Z', end: '2026-10-14T02:00:00Z' };
 const e2 = { id: 2, begin: '2026-10-14T03:00:00Z', end: null };
@@ -34,7 +34,7 @@ function setup() {
   const response = data => ({ ok: true, status: 200, type: 'basic', redirected: false, json: async () => data });
   const fetch = (path, { signal }) => new Promise((resolve, reject) => { (calls[path] ??= []).push({ resolve: data => resolve(response(data)), reject, signal }); });
   const activeElement = { matches: () => true };
-  const { load, historyParams, loadRouteHistory } = runInNewContext(loadSource, {
+  const { load, historyParams, loadRouteHistory, modalHistory } = runInNewContext(loadSource, {
     state: env.state, fetch, URLSearchParams, AbortController,
     groupIntoTasks, liveTasks, taskIdentity, stableId: task => task.key,
     historyStart: new Date('2026-09-14T00:00:00Z'),
@@ -58,6 +58,7 @@ function setup() {
   };
   env.historyParams = historyParams;
   env.loadRouteHistory = loadRouteHistory;
+  env.modalHistory = modalHistory;
   env.published = () => structuredClone(Object.fromEntries(KEYS.map(key => [key, env.state[key]])));
   return env;
 }
@@ -215,6 +216,7 @@ test('closing a loaded task detail reuses the current history window', async () 
   env.state.modal = null;
   env.loadRouteHistory();
   assert.equal(env.calls[PATHS.entries].length, 1);
+  assert.equal(env.modalHistory().length, 0);
 
   env.state.modal = '1:9';
   env.loadRouteHistory();

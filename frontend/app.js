@@ -225,6 +225,8 @@ function loadRouteHistory() {
   if (activeHistoryKey === routeKey) return;
   if (!modalId && loadedWindow === key && !historyLoading && !state.error) {
     activeHistoryKey = routeKey;
+    modalHistoryKey = '';
+    modalEntries = [];
     return;
   }
   void load();
