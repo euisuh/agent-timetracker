@@ -1,0 +1,7 @@
+Metadata-Version: 2.4
+Name: agent-trace
+Version: 0.1.0
+Summary: Inspect redacted local coding-agent traces and compare delegation runs
+Requires-Python: >=3.10
+License-File: LICENSE
+Dynamic: license-file
