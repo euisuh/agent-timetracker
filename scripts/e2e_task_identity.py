@@ -26,7 +26,15 @@ def fixture(page):
     for row in rows:
         row["purpose"] = "support"
     mutations = []
-    page.route("**/api/timesheets{,?*}", lambda route: route.fulfill(json=rows))
+
+    def timesheets(route):
+        task = parse_qs(urlsplit(route.request.url).query).get("task")
+        result = rows if task is None else [
+            row for row in rows if (row["task_id"] or row["id"]) == int(task[0])
+        ]
+        route.fulfill(json=result)
+
+    page.route("**/api/timesheets{,?*}", timesheets)
 
     def mutate(route):
         url = urlsplit(route.request.url)
