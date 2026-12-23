@@ -119,7 +119,7 @@ def check_lifecycle(page):
     page.locator(".modal button.close").click()
     page.locator("button[data-theme]").click()
     zero.row(page, "1:301").click()
-    assert page.evaluate("document.querySelector('.modal').contains(document.activeElement)")
+    page.wait_for_function("document.querySelector('.modal')?.contains(document.activeElement)")
     draft = page.locator("[data-edit-task-form] input[name=description]")
     draft.fill("Draft stays during background refresh")
     page.evaluate("window.backgroundTick()")
