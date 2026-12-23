@@ -18,7 +18,7 @@ const apiSource = app.match(/const api = async [\s\S]*?\n\};/)?.[0];
 const loadStart = app.indexOf('const typingInField');
 const loadEnd = app.indexOf('\n}\n', app.indexOf('async function load(')) + 2;
 assert.ok(apiSource && loadStart >= 0 && loadEnd > loadStart, 'api/load source not found in app.js');
-const loadSource = `${apiSource}\n${app.slice(loadStart, loadEnd)}\n;({ load, historyParams })`;
+const loadSource = `${apiSource}\n${app.slice(loadStart, loadEnd)}\n;({ load, historyParams, loadRouteHistory })`;
 
 const e1 = { id: 1, begin: '2026-10-14T01:00:00Z', end: '2026-10-14T02:00:00Z' };
 const e2 = { id: 2, begin: '2026-10-14T03:00:00Z', end: null };
@@ -34,7 +34,7 @@ function setup() {
   const response = data => ({ ok: true, status: 200, type: 'basic', redirected: false, json: async () => data });
   const fetch = (path, { signal }) => new Promise((resolve, reject) => { (calls[path] ??= []).push({ resolve: data => resolve(response(data)), reject, signal }); });
   const activeElement = { matches: () => true };
-  const { load, historyParams } = runInNewContext(loadSource, {
+  const { load, historyParams, loadRouteHistory } = runInNewContext(loadSource, {
     state: env.state, fetch, URLSearchParams, AbortController,
     groupIntoTasks, liveTasks, taskIdentity, stableId: task => task.key,
     historyStart: new Date('2026-09-14T00:00:00Z'),
@@ -57,6 +57,7 @@ function setup() {
     return { done, settle };
   };
   env.historyParams = historyParams;
+  env.loadRouteHistory = loadRouteHistory;
   env.published = () => structuredClone(Object.fromEntries(KEYS.map(key => [key, env.state[key]])));
   return env;
 }
@@ -201,6 +202,23 @@ test('history load walks the cursor before publishing entries', async () => {
   await load.done;
   assert.equal(env.state.entries.length, 251);
   assert.equal(env.state.entries.at(-1).id, 251);
+});
+
+test('closing a loaded task detail reuses the current history window', async () => {
+  const env = setup();
+  env.state.modal = '1:9';
+  const load = env.start(false);
+  env.calls['/api/timesheets?task=9&after=0'][0].resolve([seeded]);
+  load.settle({ entries: [seeded] });
+  await load.done;
+
+  env.state.modal = null;
+  env.loadRouteHistory();
+  assert.equal(env.calls[PATHS.entries].length, 1);
+
+  env.state.modal = '1:9';
+  env.loadRouteHistory();
+  assert.equal(env.calls['/api/timesheets?task=9&after=0'].length, 2);
 });
 
 test('report navigation requests selected historical dates and an exclusive local end', () => {

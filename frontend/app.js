@@ -220,7 +220,14 @@ function historyParams() {
 const modalTaskId = () => /^(?:[1-9]\d*:)?([1-9]\d*)$/.exec(state.modal ?? '')?.[1] ?? '';
 const windowKey = (params = historyParams()) => `${state.page}|${params}`;
 function loadRouteHistory() {
-  if (activeHistoryKey !== `${windowKey()}|${modalTaskId()}`) void load();
+  const key = windowKey(), modalId = modalTaskId();
+  const routeKey = `${key}|${modalId}`;
+  if (activeHistoryKey === routeKey) return;
+  if (!modalId && loadedWindow === key && !historyLoading && !state.error) {
+    activeHistoryKey = routeKey;
+    return;
+  }
+  void load();
 }
 
 /** @returns {Promise<TimesheetSegment[]>} */
