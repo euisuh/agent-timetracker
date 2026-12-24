@@ -29,7 +29,8 @@ backend/timetracker_log.py                                    worker/index.js   
 - `frontend/` dashboard, no build step. Day/week/month timesheet, calendar, activity heatmaps, agents, reports, CSV export.
 - `backend/` the logging CLI agents called (`start`, `pause`, `resume`, `end`, `status`) and token collectors for each agent.
 - `scripts/` D1 backup job, browser end-to-end checks, and the local demo server.
-- Auth: the dashboard hostname required a Cloudflare Access JWT, which the Worker verifies (signature, issuer, audience, expiry). The agent hostname required an Access service token plus a per-agent token.
+- Auth: the dashboard hostname required a Cloudflare Access JWT, which the Worker verifies (signature, issuer, audience, expiry). The agent hostname required an Access service token plus a per-agent token. Set `OWNER_EMAIL` before deploying: every valid Access JWT maps to the admin user, so without it the dashboard returns 503 (`ALLOW_ANY_ACCESS_USER=true` waives this for demos). `GET /api/timesheets` returns at most 250 rows; follow `cursor=<last id>` for more.
+- Data contract: [`docs/task-segment.schema.json`](docs/task-segment.schema.json) is a JSON Schema for one task segment with per-agent token provenance; the worker tests validate live API output against it, so other harnesses can report into the same shape.
 
 ## Run it locally with demo data
 

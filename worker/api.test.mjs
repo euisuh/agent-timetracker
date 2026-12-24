@@ -190,7 +190,8 @@ test("patch tracks tokens", async () => {
   const updated = await request(`/api/timesheets/${created.id}`, { method: "PATCH", headers: headers("alice", "test-token"), body: { tokens: { input: 10, output: 20 } } });
   assert.equal(updated.body.tokens_input, 10);
   assert.equal(updated.body.tokens_output, 20);
-  assert.notEqual(updated.body.end, null);
+  // A token-only patch must not stop the running entry (reviewer finding 3).
+  assert.equal(updated.body.end, null);
 });
 
 test("patch splits tokens by agent", async () => {

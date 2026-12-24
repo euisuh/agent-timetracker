@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/agent-timetracker/task-segment.schema.json",
+  "title": "Agent task segment",
+  "description": "One work segment of an agent task, as returned by GET /api/timesheets. Token counters are per segment; tokens_by_agent carries per-agent provenance. Worker tests validate live API output against this file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "user_id", "project_id", "activity_id", "task_id", "repo", "purpose", "description", "begin", "end", "end_reason", "auto_closed", "tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write", "tokens_by_agent"],
+  "properties": {
+    "id": { "type": "integer", "minimum": 1 },
+    "user_id": { "type": "integer", "minimum": 1 },
+    "project_id": { "type": "integer", "minimum": 1 },
+    "activity_id": { "type": "integer", "minimum": 1 },
+    "task_id": { "type": ["integer", "null"], "description": "Shared by every segment of one task; null on legacy rows (use id)." },
+    "repo": { "type": ["string", "null"] },
+    "purpose": { "enum": ["research", "career", "business", "support", null] },
+    "description": { "type": "string" },
+    "begin": { "type": "string", "format": "date-time" },
+    "end": { "type": ["string", "null"], "format": "date-time", "description": "null while running." },
+    "end_reason": { "enum": ["done", "paused", "auto", null] },
+    "auto_closed": { "type": "boolean" },
+    "tokens_input": { "type": ["integer", "null"], "minimum": 0 },
+    "tokens_output": { "type": ["integer", "null"], "minimum": 0 },
+    "tokens_reasoning": { "type": ["integer", "null"], "minimum": 0 },
+    "tokens_cache_read": { "type": ["integer", "null"], "minimum": 0 },
+    "tokens_cache_write": { "type": ["integer", "null"], "minimum": 0 },
+    "tokens_by_agent": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["user_id", "input", "output", "reasoning", "cache_read", "cache_write"],
+        "properties": {
+          "user_id": { "type": "integer", "minimum": 1 },
+          "input": { "type": ["integer", "null"], "minimum": 0 },
+          "output": { "type": ["integer", "null"], "minimum": 0 },
+          "reasoning": { "type": ["integer", "null"], "minimum": 0 },
+          "cache_read": { "type": ["integer", "null"], "minimum": 0 },
+          "cache_write": { "type": ["integer", "null"], "minimum": 0 },
+          "counter_format": { "type": "string", "description": "Counter provenance; see GET /api/capabilities?feature=token_format." }
+        }
+      }
+    }
+  }
+}

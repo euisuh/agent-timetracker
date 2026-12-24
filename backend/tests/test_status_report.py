@@ -92,3 +92,19 @@ def test_cli_status_non_list_response_is_error(monkeypatch, capsys):
     monkeypatch.setattr(timetracker_log, "_request", lambda *args: {})
     assert timetracker_log.main(["status", "model"]) == 1
     assert "Expected a list of timesheets" in capsys.readouterr().err
+
+
+def test_status_follows_the_id_cursor_across_full_pages(monkeypatch):
+    rows = [{"id": i, "task_id": i, "user_id": 2, "end": "2026-10-12T11:00:00Z", "repo": "r"} for i in range(1, 301)]
+    paths = []
+
+    def request(method, path, profile, body=None):
+        paths.append(path)
+        cursor = int(parse_qs(urlsplit(path).query).get("cursor", ["0"])[0])
+        return [row for row in rows if row["id"] > cursor][:250]
+
+    monkeypatch.setattr(timetracker_log, "_request", request)
+    report = timetracker_log.status_report("model", 7, now=NOW)
+
+    assert report["entries"] == 300
+    assert [parse_qs(urlsplit(path).query).get("cursor") for path in paths] == [None, ["250"]]

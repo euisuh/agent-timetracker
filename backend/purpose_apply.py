@@ -31,7 +31,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def api_request(method, path, profile, body=None):
     try:
         base, username, token = timetracker_log._credentials(profile)
-        if base != API_ORIGIN or not (method == "GET" and path in {"/api/timesheets", "/api/capabilities"}) and not (
+        if base != API_ORIGIN or not (method == "GET" and path.split("?")[0] in {"/api/timesheets", "/api/capabilities"}) and not (
             method == "PATCH" and path.startswith("/api/timesheets/")
             and path.removeprefix("/api/timesheets/").isdigit()
         ):
@@ -49,6 +49,18 @@ def api_request(method, path, profile, body=None):
     except (OSError, ValueError, http.client.HTTPException):
         # Never echo credential configuration, URLs, response bodies or transport errors.
         raise ApiError() from None
+
+
+def list_timesheets(request, profile):
+    """Read all entries, following the server's 250-row id cursor."""
+    entries = []
+    while True:
+        page = request("GET", "/api/timesheets" + (f"?cursor={entries[-1]['id']}" if entries else ""), profile)
+        if not isinstance(page, list):
+            return page
+        entries += page
+        if len(page) < 250:
+            return entries
 
 
 def owner_profiles(data):
@@ -130,7 +142,7 @@ def apply_reviews(snapshot, manifest, profiles, *, apply=False, request=api_requ
                 continue
             checked_profiles.add(profile)
         try:
-            before = request("GET", "/api/timesheets", profile)
+            before = list_timesheets(request, profile)
             build_preview(before)
             if not before or any(row["user_id"] != owner for row in before):
                 raise ValueError("profile does not exclusively list the reviewed owner")
@@ -172,7 +184,7 @@ def apply_reviews(snapshot, manifest, profiles, *, apply=False, request=api_requ
         if not attempted:
             continue
         try:
-            after = request("GET", "/api/timesheets", profile)
+            after = list_timesheets(request, profile)
             build_preview(after)
             if any(row["user_id"] != owner for row in after):
                 raise ValueError("after-read owner mismatch")

@@ -297,6 +297,22 @@ def _native_warn(reason: str) -> None:
     print(f"warning: native usage {reason}; no automatic token counters written", file=sys.stderr)
 
 
+PAGE_SIZE = 250
+
+
+def _list_timesheets(params: dict, agent: str) -> list:
+    """Read every matching entry, following the server's 250-row id cursor."""
+    entries = []
+    while True:
+        query = {**params, **({"cursor": entries[-1]["id"]} if entries else {})}
+        page = _request("GET", f"/api/timesheets?{urlencode(query)}", agent)
+        if not isinstance(page, list):
+            return page
+        entries += page
+        if len(page) < PAGE_SIZE:
+            return entries
+
+
 def _post_entry(agent: str, payload: dict, native: bool = False) -> dict:
     if not native:
         return _request("POST", "/api/timesheets", agent, payload)
@@ -640,7 +656,7 @@ def resume_task(agent: str, entry_id_or_project: int | str, task_name: str | Non
     """Continue a paused task by entry ID, or use the legacy project and task
     name form. Resuming does not count as a new human-assigned task."""
     if task_name is not None:
-        entries = _request("GET", f"/api/timesheets?{urlencode({'project': entry_id_or_project})}", agent)
+        entries = _list_timesheets({'project': entry_id_or_project}, agent)
         # Only a paused segment that is still the latest of its task can be resumed;
         # an older paused segment belongs to a task that already continued.
         latest = {}
@@ -678,7 +694,7 @@ def status_report(profile: str, days: int = 7, repo: str | None = None, now: dat
     params = {"begin": cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     if repo is not None:
         params["repo"] = repo
-    entries = _request("GET", f"/api/timesheets?{urlencode(params)}", profile)
+    entries = _list_timesheets(params, profile)
     if not isinstance(entries, list):
         raise ValueError("Expected a list of timesheets")
     latest = {}
