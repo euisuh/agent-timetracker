@@ -70,7 +70,7 @@ test("explicit end with end_reason auto stores auto_closed", async () => {
 // Minimal draft-2020-12 subset check: enough for docs/task-segment.schema.json, no dependency.
 function violations(value, schema, path = "$") {
   const types = [schema.type].flat().filter(Boolean);
-  const kind = value === null ? "null" : Array.isArray(value) ? "array" : Number.isInteger(value) ? "integer" : typeof value;
+  const kind = Number.isInteger(value) ? "integer" : Object.prototype.toString.call(value).slice(8, -1).toLowerCase();
   if (types.length && !types.includes(kind) && !(kind === "integer" && types.includes("number"))) return [`${path}: ${kind} not in ${types}`];
   if (schema.enum && !schema.enum.includes(value)) return [`${path}: ${value} not in enum`];
   if (schema.minimum != null && value < schema.minimum) return [`${path}: below minimum`];
