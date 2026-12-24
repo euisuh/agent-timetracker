@@ -88,7 +88,7 @@ test("invalid selector types return 400 for create and patch", async () => {
 
 test("implicit end before future begin rejects without applying other fields", async () => {
   const entry = await create({ begin: new Date(Date.now() + 86400000).toISOString() });
-  for (const body of [{}, { description: "changed", end_reason: "done", tokens: { input: 9 } }, { tokens_by_agent: { alice: { input: 9 } } }]) {
+  for (const body of [{}, { description: "changed", end_reason: "done", tokens: { input: 9 } }, { end_reason: "done", tokens_by_agent: { alice: { input: 9 } } }]) {
     assert.equal((await patch(entry.id, body)).status, 400);
     assert.deepEqual((await request(`/api/timesheets/${entry.id}`, { headers: auth })).body, entry);
   }

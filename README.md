@@ -29,7 +29,8 @@ backend/timetracker_log.py                                    worker/index.js   
 - `frontend/` dashboard, no build step. Day/week/month timesheet, calendar, activity heatmaps, agents, reports, CSV export.
 - `backend/` the logging CLI agents called (`start`, `pause`, `resume`, `end`, `status`) and token collectors for each agent.
 - `scripts/` D1 backup job, browser end-to-end checks, and the local demo server.
-- Auth: the dashboard hostname required a Cloudflare Access JWT, which the Worker verifies (signature, issuer, audience, expiry). The agent hostname required an Access service token plus a per-agent token.
+- Auth: the dashboard hostname required a Cloudflare Access JWT, which the Worker verifies (signature, issuer, audience, expiry). The agent hostname required an Access service token plus a per-agent token. Set `OWNER_EMAIL` before deploying: every valid Access JWT maps to the admin user, so without it the dashboard returns 503 (`ALLOW_ANY_ACCESS_USER=true` waives this for demos). `GET /api/timesheets` returns at most 250 rows; follow `cursor=<last id>` for more.
+- Data contract: [`docs/task-segment.schema.json`](docs/task-segment.schema.json) is a JSON Schema for one task segment with per-agent token provenance; the worker tests validate live API output against it, so other harnesses can report into the same shape.
 
 ## Run it locally with demo data
 
@@ -86,6 +87,20 @@ Choose `trace.json` to see thread and parent numbers, relative event times, and
 coverage issues such as an incomplete child turn. Search by thread or lifecycle
 event. The browser reads the JSON locally. The export omits prompts, responses,
 paths, native IDs, and absolute timestamps.
+
+## Use it from any agent harness (MCP)
+
+`backend/mcp_server.py` is a dependency-free stdio MCP server exposing `start_task`, `pause_task`, `resume_task`, `end_task`, `heartbeat` and `status`. Each tool runs the same code as `backend/timetracker_log.py`, so credentials, token auto-detection and identity checks are unchanged. Pass `work_dir` on start/pause/end: without it token detection guesses the server's cwd, and the resulting warning is returned in the tool text. Bad arguments come back as tool errors; the server stays up.
+
+**Heartbeat lease.** `python3 backend/timetracker_log.py heartbeat PROFILE ENTRY_ID` (`POST /api/timesheets/:id/heartbeat`, or the MCP `heartbeat` tool) renews a running entry. Once an entry is silent for `TIMETRACKER_STALE_HOURS`, the sweep closes it at `last_seen` (no unworked time added; `begin + …` only if it never beat). A heartbeat after the lease expired returns `409 Lease expired; resume`, and reopening checks `last_seen`, not `begin`. The MCP server heartbeats entries it started after every tool call. A late `end` on an auto-closed entry still stores its tokens and repo; the response carries a `warning` and the `auto` end is kept (send `end` to correct it). A failed call (for example `409 Entry already closed`) comes back as a tool error.
+
+```bash
+claude mcp add timetracker -- python3 /abs/path/to/backend/mcp_server.py
+# Codex: add to ~/.codex/config.toml
+# [mcp_servers.timetracker]
+# command = "python3"
+# args = ["/abs/path/to/backend/mcp_server.py"]
+```
 
 ## Compare delegation strategies
 

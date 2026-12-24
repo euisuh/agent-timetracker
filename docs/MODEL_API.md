@@ -125,7 +125,10 @@ legacy entries are preserved. Review uncertain history with the read-only
 The API hostname requires both Cloudflare Access service-token headers and the
 agent identity headers below. The dashboard hostname instead accepts a valid
 `Cf-Access-Jwt-Assertion`; the Worker verifies signature, issuer, audience,
-and expiry. Optional `OWNER_EMAIL` restricts dashboard JWTs to that email.
+and expiry (`nbf`/`iat` may not be more than 60 seconds ahead). `OWNER_EMAIL`
+is required: dashboard JWTs for any other email get `401`, and with it unset the
+dashboard returns `503` unless `ALLOW_ANY_ACCESS_USER=true` (demo/dev only),
+because every valid Access JWT maps to the admin user.
 
 ## Raw API auth
 
@@ -243,6 +246,9 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   `after`. For an unpaged sample, use `limit=1` through `limit=250` to select
   the newest matching starts, breaking ties by ID. Responses retain ID order.
   The CLI uses `repo=<name>&limit=20` when checking the project assignment.
+  Without `after` or `limit`, a read returns at most 250 entries ordered by ID.
+  Pass `cursor=<last id>` for the next page until a page has fewer than 250
+  entries (`cursor` cannot combine with `after` or `limit`). The CLI follows it.
 - `GET /api/timesheets/{id}` — owner or admin.
 - `POST /api/timesheets` accepts optional `purpose` (`research`, `career`, `business`,
   `support`, or `null`); omitted means Unclassified. A resume inherits purpose
@@ -293,7 +299,7 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   legacy rows retain their exact response shape. Flat aggregates have no format
   marker and can combine rows with different provenance.
   An implicit end before a future `begin` returns `400` without applying edits.
-- Stale open entries close at `begin + TIMETRACKER_STALE_HOURS` (deployed default 8; code fallback 2). The `*/15 * * * *` Worker cron
+- Stale open entries close at `last_seen` (or `begin + TIMETRACKER_STALE_HOURS` if never heartbeated); `POST /api/timesheets/:id/heartbeat` on an expired lease returns 409 (deployed default 8; code fallback 2). The `*/15 * * * *` Worker cron
   performs the global sweep; starting an entry also sweeps that user's stale
   entries. GET is read-only. Responses mark closed entries with
   `auto_closed: true` and `end_reason: "auto"`. A later reason-only PATCH

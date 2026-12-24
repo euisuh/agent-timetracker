@@ -297,6 +297,22 @@ def _native_warn(reason: str) -> None:
     print(f"warning: native usage {reason}; no automatic token counters written", file=sys.stderr)
 
 
+PAGE_SIZE = 250
+
+
+def _list_timesheets(params: dict, agent: str) -> list:
+    """Read every matching entry, following the server's 250-row id cursor."""
+    entries = []
+    while True:
+        query = {**params, **({"cursor": entries[-1]["id"]} if entries else {})}
+        page = _request("GET", f"/api/timesheets?{urlencode(query)}", agent)
+        if not isinstance(page, list):
+            return page
+        entries += page
+        if len(page) < PAGE_SIZE:
+            return entries
+
+
 def _post_entry(agent: str, payload: dict, native: bool = False) -> dict:
     if not native:
         return _request("POST", "/api/timesheets", agent, payload)
@@ -630,6 +646,11 @@ def pause_task(agent: str, entry_id: int, tokens_by_agent: dict | None = None, w
     _request("PATCH", path, agent, body)
 
 
+def heartbeat(agent: str, entry_id: int) -> None:
+    """Renew the lease on a running entry so the stale sweep does not close it at begin + N hours."""
+    _request("POST", f"/api/timesheets/{entry_id}/heartbeat", agent)
+
+
 def _segment_order(entry):
     begin = entry.get("begin")
     stamp = datetime.fromisoformat(begin.replace("Z", "+00:00")) if begin else datetime.min
@@ -640,7 +661,7 @@ def resume_task(agent: str, entry_id_or_project: int | str, task_name: str | Non
     """Continue a paused task by entry ID, or use the legacy project and task
     name form. Resuming does not count as a new human-assigned task."""
     if task_name is not None:
-        entries = _request("GET", f"/api/timesheets?{urlencode({'project': entry_id_or_project})}", agent)
+        entries = _list_timesheets({'project': entry_id_or_project}, agent)
         # Only a paused segment that is still the latest of its task can be resumed;
         # an older paused segment belongs to a task that already continued.
         latest = {}
@@ -678,7 +699,7 @@ def status_report(profile: str, days: int = 7, repo: str | None = None, now: dat
     params = {"begin": cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     if repo is not None:
         params["repo"] = repo
-    entries = _request("GET", f"/api/timesheets?{urlencode(params)}", profile)
+    entries = _list_timesheets(params, profile)
     if not isinstance(entries, list):
         raise ValueError("Expected a list of timesheets")
     latest = {}
@@ -734,6 +755,9 @@ def _build_parser() -> argparse.ArgumentParser:
     end.add_argument("entry_id", metavar="ENTRY_ID", type=int)
     end.add_argument("--tokens-json")
     end.add_argument("--work-dir", help="Directory the work actually happened in, if not the cwd this command is run from")
+    beat = commands.add_parser("heartbeat", help="Keep a running entry open past the stale-sweep window")
+    beat.add_argument("profile", metavar="PROFILE")
+    beat.add_argument("entry_id", metavar="ENTRY_ID", type=int)
     status = commands.add_parser("status", help="Read coverage for entries begun in the last N days")
     status.add_argument("profile", metavar="PROFILE")
     status.add_argument("--days", type=_status_days, default=7, help="Lookback days, 1–365 (default: 7)")
@@ -759,6 +783,9 @@ def main(argv=None) -> int:
             if not _close_native(args.profile, args.entry_id, "paused", args.work_dir):
                 tokens_by_agent = _auto_detect_tokens(args.profile, args.entry_id, args.work_dir)
                 pause_task(args.profile, args.entry_id, tokens_by_agent=tokens_by_agent, work_dir=args.work_dir)
+            print("ok")
+        elif args.command == "heartbeat":
+            heartbeat(args.profile, args.entry_id)
             print("ok")
         elif args.command == "status":
             print(json.dumps(status_report(args.profile, args.days, args.repo)))

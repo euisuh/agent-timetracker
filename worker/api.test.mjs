@@ -190,7 +190,8 @@ test("patch tracks tokens", async () => {
   const updated = await request(`/api/timesheets/${created.id}`, { method: "PATCH", headers: headers("alice", "test-token"), body: { tokens: { input: 10, output: 20 } } });
   assert.equal(updated.body.tokens_input, 10);
   assert.equal(updated.body.tokens_output, 20);
-  assert.notEqual(updated.body.end, null);
+  // A token-only patch must not stop the running entry (reviewer finding 3).
+  assert.equal(updated.body.end, null);
 });
 
 test("patch splits tokens by agent", async () => {
@@ -292,4 +293,15 @@ test("review capabilities require authentication and advertise commit guards", a
   assert.equal(result.status, 200);
   assert.deepEqual(result.body, { purpose_review: { version: 1, closed_only: true } });
   assert.equal((await request("/api/capabilities", { method: "POST", headers: headers("alice", "test-token"), body: {} })).status, 404);
+});
+
+test("heartbeat extends the stale sweep lease; closed entries are rejected", async () => {
+  const auth = headers("alice", "test-token");
+  const made = (await request("/api/timesheets", { method: "POST", headers: auth, body: { project: "etc", activity: 1, description: "lease" } })).body;
+  const beat = () => request(`/api/timesheets/${made.id}/heartbeat`, { method: "POST", headers: auth });
+  assert.equal((await beat()).status, 204);
+  const ended = await request(`/api/timesheets/${made.id}`, { method: "PATCH", headers: auth, body: { end_reason: "done" } });
+  assert.equal(ended.status, 200);
+  assert.equal((await beat()).status, 409);
+  assert.equal((await request("/api/timesheets/999999/heartbeat", { method: "POST", headers: auth })).status, 404);
 });

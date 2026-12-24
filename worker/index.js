@@ -157,7 +157,7 @@ async function verifyAccessJwt(token, env) {
     const header = decodeJwtPart(encodedHeader);
     const payload = decodeJwtPart(encodedPayload);
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Validate the decoded JWT key identifier before using it to select a signing key.
-    if (header.alg !== "RS256" || typeof header.kid !== "string" || payload.iss !== `https://${env.ACCESS_TEAM_DOMAIN}` || !(Number(payload.exp) > Date.now() / 1000) || !(payload.aud === env.ACCESS_AUD || Array.isArray(payload.aud) && payload.aud.includes(env.ACCESS_AUD))) return null;
+    if (header.alg !== "RS256" || typeof header.kid !== "string" || payload.iss !== `https://${env.ACCESS_TEAM_DOMAIN}` || !(Number(payload.exp) > Date.now() / 1000) || Number(payload.nbf) > Date.now() / 1000 + 60 || Number(payload.iat) > Date.now() / 1000 + 60 || !(payload.aud === env.ACCESS_AUD || Array.isArray(payload.aud) && payload.aud.includes(env.ACCESS_AUD))) return null;
     let jwks = await accessJwks(env);
     let jwk = jwks.value.keys.find(key => key.kid === header.kid && key.kty === "RSA");
     if (!jwk && Date.now() - jwks.fetched >= 30_000) {
@@ -174,7 +174,7 @@ async function verifyAccessJwt(token, env) {
   }
 }
 
-// No OWNER_EMAIL means no restriction beyond the Access policy. Email addresses compare
+// With ALLOW_ANY_ACCESS_USER=true an empty OWNER_EMAIL means no restriction beyond the Access policy. Email addresses compare
 // case-insensitively: an identity provider may report a different case than the one configured.
 export const emailMatchesOwner = (email, owner) =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Reject non-string JWT email claims before comparing the owner identity.
@@ -185,6 +185,8 @@ async function currentUser(request, db, env) {
   const token = request.headers.get("x-auth-token");
   const assertion = request.headers.get("cf-access-jwt-assertion");
   if (dashboardRequest(request, env) && (assertion || request.headers.get("cf-access-authenticated-user-email") || !username || !token)) {
+    // Fail closed: every valid Access JWT maps to admin, so an owner must be named unless explicitly waived.
+    if (!String(env.OWNER_EMAIL ?? "").trim() && env.ALLOW_ANY_ACCESS_USER !== "true") fail(503, "OWNER_EMAIL required (or set ALLOW_ANY_ACCESS_USER=true)");
     const payload = await verifyAccessJwt(assertion || "", env);
     if (!payload || !emailMatchesOwner(payload.email, env.OWNER_EMAIL)) fail(401, "Invalid Access JWT");
     const admin = await first(db, "SELECT * FROM users WHERE username = 'admin'");
@@ -218,8 +220,8 @@ async function sweepStaleEntries(db, env, userId) {
   const hours = staleHours(env);
   const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
   const clause = userId == null ? "" : " AND user_id = ?";
-  const rows = await all(db, `SELECT id, user_id, begin FROM timesheets WHERE end IS NULL AND julianday(begin) < julianday(?)${clause}`, cutoff, ...(userId == null ? [] : [userId]));
-  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND julianday(begin) < julianday(?) AND end IS NULL", new Date(Date.parse(outputDate(row.begin)) + hours * 3_600_000).toISOString(), row.id, row.user_id, row.begin, cutoff));
+  const rows = await all(db, `SELECT id, user_id, begin, last_seen FROM timesheets WHERE end IS NULL AND julianday(COALESCE(last_seen, begin)) < julianday(?)${clause}`, cutoff, ...(userId == null ? [] : [userId]));
+  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND julianday(COALESCE(last_seen, begin)) < julianday(?) AND end IS NULL", new Date(Date.parse(outputDate(row.last_seen ?? row.begin)) + (row.last_seen ? 0 : hours * 3_600_000)).toISOString(), row.id, row.user_id, row.begin, cutoff));
   let closed = 0;
   for (let offset = 0; offset < updates.length; offset += 1000) {
     const results = await db.batch(updates.slice(offset, offset + 1000));
@@ -282,7 +284,10 @@ async function ownedEntry(db, entryId, user, includeStoredBegin = false) {
   const entry = entries[0];
   if (!entry) fail(404, "Timesheet not found");
   if (user.role !== "admin" && entry.user_id !== user.id) fail(403, "Not allowed to access this timesheet");
-  if (includeStoredBegin) entry.stored_begin = rows[0].begin;
+  if (includeStoredBegin) {
+    entry.stored_begin = rows[0].begin;
+    entry.last_seen = rows[0].last_seen;
+  }
   return entry;
 }
 
@@ -326,11 +331,17 @@ async function listedTimesheets(url, db, user) {
     }
   }
   const after = url.searchParams.get("after");
+  const cursor = url.searchParams.get("cursor");
   const view = url.searchParams.get("view");
   const task = url.searchParams.get("task");
   const limit = url.searchParams.get("limit");
   if (after == null && (view != null || task != null)) fail(400, "view and task require after");
   if (limit != null && (after != null || !/^[1-9]\d*$/.test(limit) || Number(limit) > 250)) fail(400, "limit must be 1–250 and requires an unpaged request");
+  if (cursor != null) {
+    if (after != null || limit != null || !/^\d+$/.test(cursor) || !Number.isSafeInteger(Number(cursor))) fail(400, "Invalid timesheet cursor");
+    conditions.push("t.id > ?");
+    values.push(Number(cursor));
+  }
   if (after != null) {
     if (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) fail(400, "Invalid timesheet cursor");
     conditions.push("t.id > ?");
@@ -371,7 +382,19 @@ async function listedTimesheets(url, db, user) {
     return serializeTimesheets(await timesheetRows(db,
       `t.id IN (SELECT t.id FROM timesheets t ${where} ORDER BY julianday(t.begin) DESC, t.id DESC LIMIT ?)`, [...values, Number(limit)]));
   }
-  return serializeTimesheets(await timesheetRows(db, conditions.join(" AND "), values));
+  // Unpaged reads return at most 250 rows by id; callers follow with cursor=<last id> while a page is full.
+  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  return serializeTimesheets(await timesheetRows(db, `t.id IN (SELECT t.id FROM timesheets t ${where} ORDER BY t.id LIMIT 250)`, values));
+}
+
+// A racing duplicate passes the pre-check and only trips the UNIQUE constraint at write time.
+async function uniqueName(write) {
+  try {
+    return await write();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) fail(409, "A project with this name already exists");
+    throw error;
+  }
 }
 
 async function createProject(request, db) {
@@ -382,10 +405,10 @@ async function createProject(request, db) {
     const result = await query(db, "INSERT INTO customers (name) VALUES ('Internal')").run();
     customer = { id: result.meta.last_row_id };
   }
-  const [result] = await db.batch([
+  const [result] = await uniqueName(() => db.batch([
     query(db, "INSERT INTO projects (id, name, customer_id) VALUES ((SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM projects), 0)) + 1 FROM metadata_id_sequences WHERE name = 'projects'), ?, ?)", name, customer.id),
     query(db, "UPDATE metadata_id_sequences SET last_id = (SELECT MAX(id) FROM projects) WHERE name = 'projects'"),
-  ]);
+  ]));
   return projectResponse(await first(db, "SELECT * FROM projects WHERE id = ?", result.meta.last_row_id));
 }
 
@@ -598,10 +621,12 @@ async function patchTimesheet(request, db, env, user, entryId) {
     return ownedEntry(db, entryId, user);
   }
   if ("tokens" in payload && "tokens_by_agent" in payload) fail(400, "Supply either tokens or tokens_by_agent");
-  const closesRunning = entry.end === null && ![...PATCH_FIELDS].some(key => key in payload);
+  // Only a bare PATCH (nothing but identity) closes implicitly; token or metadata edits never stop a running entry.
+  const closesRunning = entry.end === null && Object.keys(payload).every(key => key === "identity");
   if ("end" in payload || "end_reason" in payload || closesRunning) requireEntryIdentity(entry, payload.identity);
-  if (payload.end === null && Date.parse(entry.begin) < Date.now() - staleHours(env) * 3_600_000) fail(409, "Cannot reopen a stale timesheet");
+  if (payload.end === null && Date.parse(outputDate(entry.last_seen ?? entry.begin)) < Date.now() - staleHours(env) * 3_600_000) fail(409, "Cannot reopen a stale timesheet");
   const statements = [];
+  let warning;
   const { fields, values } = await timesheetMetadata(db, payload);
   if (fields.length) statements.push(query(db, `UPDATE timesheets SET ${fields.join(", ")} WHERE id = ?`, ...values, entryId));
   if ("purpose" in payload) statements.push(query(db, "UPDATE timesheets SET purpose = ? WHERE user_id = ? AND COALESCE(task_id, id) = ?", validPurpose(payload.purpose), entry.user_id, entry.task_id ?? entry.id));
@@ -628,14 +653,19 @@ async function patchTimesheet(request, db, env, user, entryId) {
   const end = "end" in payload && payload.end !== null ? iso(payload.end, "Invalid end datetime") : payload.end;
   if (end !== undefined) {
     if (end !== null && Date.parse(end) < Date.parse(entry.begin)) fail(400, "end must not precede begin");
-    statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ?, auto_closed = 0 WHERE id = ?", end, end === null ? null : payload.end_reason ?? "done", entryId));
+    statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ?, auto_closed = ? WHERE id = ?", end, end === null ? null : payload.end_reason ?? "done", Number(payload.end_reason === "auto"), entryId));
   } else if (entry.end === null && ("end_reason" in payload || closesRunning)) {
     const end = new Date().toISOString();
     if (Date.parse(end) < Date.parse(entry.begin)) fail(400, "end must not precede begin");
     // A concurrent end may have committed since the read; keep the first end.
-    statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ? WHERE id = ? AND end IS NULL", end, payload.end_reason ?? "done", entryId));
+    statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ?, auto_closed = ? WHERE id = ? AND end IS NULL", end, payload.end_reason ?? "done", Number(payload.end_reason === "auto"), entryId));
   } else if ("end_reason" in payload) {
-    statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ? AND auto_closed = 0", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
+    // A cron-closed entry keeps its auto end; refuse a different reason instead of returning 200 without recording it.
+    if (entry.auto_closed && payload.end_reason !== "auto") {
+      // With other fields (tokens, repo) keep them and only skip the reason, so a late `end` doesn't lose its data.
+      if (Object.keys(payload).every(key => key === "end_reason" || key === "identity")) fail(409, "Entry already closed; pass end to correct it");
+      warning = "Entry was auto-closed; end_reason unchanged. Pass end to correct it.";
+    } else if (!(entry.end_reason === "done" && payload.end_reason === "paused")) statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ? AND auto_closed = 0", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
   }
   if ("tokens_by_agent" in payload) {
     // Raise SQLite's integer overflow error inside the batch so all edits roll back.
@@ -653,7 +683,8 @@ async function patchTimesheet(request, db, env, user, entryId) {
     }
     throw error;
   }
-  return ownedEntry(db, entryId, user);
+  const updated = await ownedEntry(db, entryId, user);
+  return warning ? { ...updated, warning } : updated;
 }
 
 async function route(request, env) {
@@ -665,6 +696,8 @@ async function route(request, env) {
   }
   if (!pathname.startsWith("/api/")) return response({ detail: "Not found" }, 404);
   if (dashboardRequest(request, env) && !["GET", "HEAD", "OPTIONS"].includes(request.method) && request.headers.get("origin") && request.headers.get("origin") !== `https://${env.DASHBOARD_HOST}`) fail(403, "Cross-origin dashboard mutation denied");
+  // A non-JSON content type (text/plain form post) skips CORS preflight, so refuse it on dashboard writes that carry a body.
+  if (dashboardRequest(request, env) && ["POST", "PATCH", "PUT"].includes(request.method) && request.headers.get("content-length") !== "0" && !request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) fail(415, "Dashboard mutations require application/json");
   const user = await currentUser(request, db, env);
 
   if (pathname === "/api/capabilities" && request.method === "GET") {
@@ -699,7 +732,7 @@ async function route(request, env) {
         statements.push(query(db, "UPDATE projects SET archived = ? WHERE id = ?", Number(payload.archived), projectId));
       }
       if (!statements.length) fail(400, "No project fields supplied");
-      await db.batch(statements);
+      await uniqueName(() => db.batch(statements));
       return response(projectResponse(await first(db, "SELECT * FROM projects WHERE id = ?", projectId)));
     }
     if (request.method === "DELETE") {
@@ -765,6 +798,20 @@ async function route(request, env) {
       return empty();
     }
     if (request.method === "PATCH") return response(await patchTimesheet(request, db, env, user, entryId));
+  }
+  const heartbeatPath = /^\/api\/timesheets\/(\d+)\/heartbeat$/.exec(pathname);
+  if (heartbeatPath && request.method === "POST") {
+    // Lease: an open entry is closed at its last_seen once it goes stale, so live long tasks are not cut at begin + N.
+    const entryId = Number(heartbeatPath[1]);
+    const entry = await ownedEntry(db, entryId, user);
+    if (entry.end !== null) fail(409, "Entry already closed");
+    const cutoff = new Date(Date.now() - staleHours(env) * 3_600_000).toISOString();
+    const renewed = await query(db, "UPDATE timesheets SET last_seen = ? WHERE id = ? AND end IS NULL AND julianday(COALESCE(last_seen, begin)) >= julianday(?)", new Date().toISOString(), entryId, cutoff).run();
+    if (!renewed.meta.changes) {
+      await sweepStaleEntries(db, env, entry.user_id);
+      fail(409, "Lease expired; resume");
+    }
+    return empty();
   }
   return response({ detail: "Not found" }, 404);
 }

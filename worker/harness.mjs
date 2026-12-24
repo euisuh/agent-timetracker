@@ -98,7 +98,7 @@ export async function start() {
   const keyPair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
   accessPrivateKey = keyPair.privateKey;
   const accessJwks = { keys: [{ ...(await crypto.subtle.exportKey("jwk", keyPair.publicKey)), kid: "test-key", alg: "RS256", use: "sig" }] };
-  worker = execFile(wrangler, ["dev", "--local", "--local-upstream", "time.example.com", "--test-scheduled", "--port", String(port), "--var", `ACCESS_JWKS:${JSON.stringify(accessJwks)}`, "--var", "ACCESS_TEAM_DOMAIN:test.cloudflareaccess.com", "--var", "ACCESS_AUD:test-access-aud", "--persist-to", stateDir], { env: workerEnv });
+  worker = execFile(wrangler, ["dev", "--local", "--local-upstream", "time.example.com", "--test-scheduled", "--port", String(port), "--var", `ACCESS_JWKS:${JSON.stringify(accessJwks)}`, "--var", "ACCESS_TEAM_DOMAIN:test.cloudflareaccess.com", "--var", "ACCESS_AUD:test-access-aud", "--var", "OWNER_EMAIL:owner@example.com", "--persist-to", stateDir], { env: workerEnv });
   for (let attempt = 0; attempt < 240; attempt += 1) {
     try {
       if ((await fetch(`${url}/health`)).status === 200) return;

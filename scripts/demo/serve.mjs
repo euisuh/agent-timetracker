@@ -37,7 +37,7 @@ async function jwt() {
 }
 
 const worker = execFile(wrangler, ["dev", "--local", "--local-upstream", "time.example.com", "--persist-to", state, "--port", String(workerPort),
-  "--var", `ACCESS_JWKS:${JSON.stringify(jwks)}`, "--var", "ACCESS_TEAM_DOMAIN:demo.cloudflareaccess.com", "--var", "ACCESS_AUD:demo-aud"], { env });
+  "--var", `ACCESS_JWKS:${JSON.stringify(jwks)}`, "--var", "ACCESS_TEAM_DOMAIN:demo.cloudflareaccess.com", "--var", "ACCESS_AUD:demo-aud", "--var", "ALLOW_ANY_ACCESS_USER:true"], { env });
 worker.stdout.pipe(process.stdout); worker.stderr.pipe(process.stderr);
 
 // The Worker treats requests whose Host is the dashboard hostname as browser traffic.
