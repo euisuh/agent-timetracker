@@ -74,6 +74,25 @@ def call(name, args):
     return "\n".join(part for part in (out.getvalue().strip(), err.getvalue().strip()) if part), code != 0
 
 
+RUNNING = {}  # entry_id -> profile, for entries this server started; beaten after every tool call
+
+
+def _track_and_beat(name, args, text, is_error):
+    """Heartbeat entries this server started so a model that forgets the tool is not auto-closed."""
+    if not is_error and isinstance(args, dict):
+        if name in ("pause_task", "end_task"):
+            RUNNING.pop(args.get("entry_id"), None)
+        elif name in ("start_task", "resume_task") and text.split("\n")[0].strip().isdigit():
+            if name == "resume_task":
+                RUNNING.pop(args.get("entry_id"), None)
+            RUNNING[int(text.split("\n")[0])] = args["profile"]
+    for entry_id, profile in list(RUNNING.items()):
+        if name == "heartbeat" and args.get("entry_id") == entry_id:
+            continue
+        if call("heartbeat", {"profile": profile, "entry_id": entry_id})[1]:
+            RUNNING.pop(entry_id, None)  # closed or lease expired: stop beating
+
+
 def handle(message):
     method, ident = message.get("method"), message.get("id")
     if ident is None:  # notification
@@ -88,6 +107,7 @@ def handle(message):
         if params.get("name") not in TOOLS:
             return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "Unknown tool"}}
         text, is_error = call(params["name"], params.get("arguments", {}))
+        _track_and_beat(params["name"], params.get("arguments", {}), text, is_error)
         result = {"content": [{"type": "text", "text": text}], "isError": is_error}
     else:
         return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "Method not found"}}

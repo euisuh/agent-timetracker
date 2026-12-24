@@ -221,7 +221,7 @@ async function sweepStaleEntries(db, env, userId) {
   const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
   const clause = userId == null ? "" : " AND user_id = ?";
   const rows = await all(db, `SELECT id, user_id, begin, last_seen FROM timesheets WHERE end IS NULL AND julianday(COALESCE(last_seen, begin)) < julianday(?)${clause}`, cutoff, ...(userId == null ? [] : [userId]));
-  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND julianday(COALESCE(last_seen, begin)) < julianday(?) AND end IS NULL", new Date(Date.parse(outputDate(row.last_seen ?? row.begin)) + hours * 3_600_000).toISOString(), row.id, row.user_id, row.begin, cutoff));
+  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND julianday(COALESCE(last_seen, begin)) < julianday(?) AND end IS NULL", new Date(Date.parse(outputDate(row.last_seen ?? row.begin)) + (row.last_seen ? 0 : hours * 3_600_000)).toISOString(), row.id, row.user_id, row.begin, cutoff));
   let closed = 0;
   for (let offset = 0; offset < updates.length; offset += 1000) {
     const results = await db.batch(updates.slice(offset, offset + 1000));
@@ -284,7 +284,10 @@ async function ownedEntry(db, entryId, user, includeStoredBegin = false) {
   const entry = entries[0];
   if (!entry) fail(404, "Timesheet not found");
   if (user.role !== "admin" && entry.user_id !== user.id) fail(403, "Not allowed to access this timesheet");
-  if (includeStoredBegin) entry.stored_begin = rows[0].begin;
+  if (includeStoredBegin) {
+    entry.stored_begin = rows[0].begin;
+    entry.last_seen = rows[0].last_seen;
+  }
   return entry;
 }
 
@@ -621,7 +624,7 @@ async function patchTimesheet(request, db, env, user, entryId) {
   // Only a bare PATCH (nothing but identity) closes implicitly; token or metadata edits never stop a running entry.
   const closesRunning = entry.end === null && Object.keys(payload).every(key => key === "identity");
   if ("end" in payload || "end_reason" in payload || closesRunning) requireEntryIdentity(entry, payload.identity);
-  if (payload.end === null && Date.parse(entry.begin) < Date.now() - staleHours(env) * 3_600_000) fail(409, "Cannot reopen a stale timesheet");
+  if (payload.end === null && Date.parse(outputDate(entry.last_seen ?? entry.begin)) < Date.now() - staleHours(env) * 3_600_000) fail(409, "Cannot reopen a stale timesheet");
   const statements = [];
   let warning;
   const { fields, values } = await timesheetMetadata(db, payload);
@@ -798,11 +801,16 @@ async function route(request, env) {
   }
   const heartbeatPath = /^\/api\/timesheets\/(\d+)\/heartbeat$/.exec(pathname);
   if (heartbeatPath && request.method === "POST") {
-    // Lease: the sweep closes an open entry at last_seen + stale hours, so live long tasks are not cut at begin + N.
+    // Lease: an open entry is closed at its last_seen once it goes stale, so live long tasks are not cut at begin + N.
     const entryId = Number(heartbeatPath[1]);
     const entry = await ownedEntry(db, entryId, user);
     if (entry.end !== null) fail(409, "Entry already closed");
-    await query(db, "UPDATE timesheets SET last_seen = ? WHERE id = ? AND end IS NULL", new Date().toISOString(), entryId).run();
+    const cutoff = new Date(Date.now() - staleHours(env) * 3_600_000).toISOString();
+    const renewed = await query(db, "UPDATE timesheets SET last_seen = ? WHERE id = ? AND end IS NULL AND julianday(COALESCE(last_seen, begin)) >= julianday(?)", new Date().toISOString(), entryId, cutoff).run();
+    if (!renewed.meta.changes) {
+      await sweepStaleEntries(db, env, entry.user_id);
+      fail(409, "Lease expired; resume");
+    }
     return empty();
   }
   return response({ detail: "Not found" }, 404);

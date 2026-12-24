@@ -299,7 +299,7 @@ Recommended-task response: `{"id": 1, "project_id": 1, "description": "task text
   legacy rows retain their exact response shape. Flat aggregates have no format
   marker and can combine rows with different provenance.
   An implicit end before a future `begin` returns `400` without applying edits.
-- Stale open entries close at `begin + TIMETRACKER_STALE_HOURS` (deployed default 8; code fallback 2). The `*/15 * * * *` Worker cron
+- Stale open entries close at `last_seen` (or `begin + TIMETRACKER_STALE_HOURS` if never heartbeated); `POST /api/timesheets/:id/heartbeat` on an expired lease returns 409 (deployed default 8; code fallback 2). The `*/15 * * * *` Worker cron
   performs the global sweep; starting an entry also sweeps that user's stale
   entries. GET is read-only. Responses mark closed entries with
   `auto_closed: true` and `end_reason: "auto"`. A later reason-only PATCH

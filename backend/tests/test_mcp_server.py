@@ -80,3 +80,19 @@ def test_work_dir_is_forwarded_and_stderr_warning_is_kept(monkeypatch):
     text, error = mcp_server.call("end_task", {"profile": "c", "entry_id": 3, "work_dir": "/w", "tokens_json": "{}"})
     assert seen == [["end", "c", "3", "--tokens-json", "{}", "--work-dir", "/w"]]
     assert not error and text == "ok\nwarning: no --work-dir"
+
+
+def test_server_heartbeats_started_entries_after_each_call(monkeypatch):
+    beats = []
+    monkeypatch.setattr(timetracker_log, "start_task", lambda *a, **k: 9)
+    monkeypatch.setattr(timetracker_log, "_auto_detect_tokens", lambda *a: None)
+    monkeypatch.setattr(timetracker_log, "_request", lambda method, path, agent, *a: beats.append((method, path, agent)))
+    monkeypatch.setattr(timetracker_log, "status_report", lambda *a, **k: {})
+    monkeypatch.setattr(timetracker_log, "_close_native", lambda *a: False)
+    mcp_server.RUNNING.clear()
+    rpc(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "start_task", "arguments": {"profile": "claude", "project": "etc", "description": "x"}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "status", "arguments": {"profile": "claude"}}},
+    )
+    assert ("POST", "/api/timesheets/9/heartbeat", "claude") in beats
+    mcp_server.RUNNING.clear()

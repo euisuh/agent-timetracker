@@ -531,7 +531,7 @@ test("scheduled closes another user's stale entry, keeps a fresh one, and swallo
   } finally { db.sqlite.close(); }
 });
 
-test("sweep closes an open entry at last_seen plus the stale window, not begin plus it", async () => {
+test("sweep closes a heartbeated entry at last_seen, adding no unworked time", async () => {
   const db = database();
   try {
     const begin = new Date(Date.now() - 48 * 3_600_000).toISOString();
@@ -540,10 +540,48 @@ test("sweep closes an open entry at last_seen plus the stale window, not begin p
     const jobs = [];
     await worker.scheduled({}, { DB: db, TIMETRACKER_STALE_HOURS: "2" }, { waitUntil: job => jobs.push(job) });
     await Promise.all(jobs);
-    assert.equal(db.sqlite.prepare("SELECT end FROM timesheets").get().end, new Date(Date.parse(seen) + 2 * 3_600_000).toISOString());
+    assert.equal(db.sqlite.prepare("SELECT end FROM timesheets").get().end, seen);
     db.sqlite.prepare("UPDATE timesheets SET end = NULL, end_reason = NULL, auto_closed = 0, last_seen = ?").run(new Date().toISOString());
     await worker.scheduled({}, { DB: db, TIMETRACKER_STALE_HOURS: "2" }, { waitUntil: job => jobs.push(job) });
     await Promise.all(jobs);
     assert.equal(db.sqlite.prepare("SELECT end FROM timesheets").get().end, null);
+  } finally { db.sqlite.close(); }
+});
+
+test("a crashed entry's report-visible duration stops at its last heartbeat", async () => {
+  const db = database();
+  try {
+    const begin = new Date(Date.now() - 48 * 3_600_000);
+    const seen = new Date(begin.getTime() + 3_600_000);
+    db.sqlite.prepare("UPDATE timesheets SET begin = ?, end = NULL, end_reason = NULL, last_seen = ?").run(begin.toISOString(), seen.toISOString());
+    const jobs = [];
+    await worker.scheduled({}, { DB: db, TIMETRACKER_STALE_HOURS: "8" }, { waitUntil: job => jobs.push(job) });
+    await Promise.all(jobs);
+    const row = db.sqlite.prepare("SELECT begin, end, auto_closed FROM timesheets").get();
+    assert.equal(Date.parse(row.end) - Date.parse(row.begin), 3_600_000);
+    assert.equal(row.auto_closed, 1);
+  } finally { db.sqlite.close(); }
+});
+
+test("heartbeat on an expired lease sweeps the entry and returns 409", async () => {
+  const db = database();
+  try {
+    const seen = new Date(Date.now() - 9 * 3_600_000).toISOString();
+    db.sqlite.prepare("UPDATE timesheets SET end = NULL, end_reason = NULL, last_seen = ?").run(seen);
+    const res = await worker.fetch(new Request("https://time-api.example.com/api/timesheets/42/heartbeat", { method: "POST", headers: { "X-AUTH-USER": "alice", "X-AUTH-TOKEN": "test-token" } }), { DB: db });
+    assert.equal(res.status, 409);
+    const row = db.sqlite.prepare("SELECT end, end_reason FROM timesheets").get();
+    assert.deepEqual([row.end, row.end_reason], [seen, "auto"]);
+  } finally { db.sqlite.close(); }
+});
+
+test("reopen honors the lease, not begin", async () => {
+  const db = database();
+  try {
+    const begin = new Date(Date.now() - 24 * 3_600_000).toISOString();
+    const seen = new Date(Date.now() - 60_000).toISOString();
+    db.sqlite.prepare("UPDATE timesheets SET begin = ?, end = ?, end_reason = 'paused', last_seen = ?").run(begin, seen, seen);
+    const reopened = await mutation(db, "PATCH", { end: null, identity: `2:42:${begin}` });
+    assert.equal(reopened.status, 200);
   } finally { db.sqlite.close(); }
 });
