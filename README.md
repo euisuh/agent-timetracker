@@ -88,6 +88,18 @@ coverage issues such as an incomplete child turn. Search by thread or lifecycle
 event. The browser reads the JSON locally. The export omits prompts, responses,
 paths, native IDs, and absolute timestamps.
 
+## Use it from any agent harness (MCP)
+
+`backend/mcp_server.py` is a dependency-free stdio MCP server exposing `start_task`, `pause_task`, `resume_task`, `end_task` and `status`. Each tool runs the same code as `backend/timetracker_log.py`, so credentials, token auto-detection and identity checks are unchanged. A failed call (for example `409 Entry already closed`) comes back as a tool error.
+
+```bash
+claude mcp add timetracker -- python3 /abs/path/to/backend/mcp_server.py
+# Codex: add to ~/.codex/config.toml
+# [mcp_servers.timetracker]
+# command = "python3"
+# args = ["/abs/path/to/backend/mcp_server.py"]
+```
+
 ## Compare delegation strategies
 
 Run the offline benchmark on the bundled synthetic runs or on your own matched

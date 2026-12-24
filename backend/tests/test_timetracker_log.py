@@ -897,3 +897,16 @@ def test_legacy_resume_and_status_ignore_a_later_inserted_backdated_pause(monkey
     monkeypatch.setattr(timetracker_log, "start_task", lambda *args: 99)
     assert timetracker_log.resume_task("model", "project", "task") == 99
     assert timetracker_log.status_report("model")["paused_tasks"] == 0
+
+
+def test_end_exits_nonzero_when_server_rejects_closed_entry(monkeypatch, capsys):
+    def reject(method, path, agent, body=None):
+        if method == "GET":
+            return {"id": 7, "user_id": 2, "begin": "2026-10-13T00:00:00Z"}
+        raise RuntimeError("Time-tracker API PATCH /api/timesheets/7 failed with HTTP 409 Entry already closed; pass end to correct it")
+
+    monkeypatch.setattr(timetracker_log, "_request", reject)
+    monkeypatch.setattr(timetracker_log, "_close_native", lambda *args: False)
+    monkeypatch.setattr(timetracker_log, "_auto_detect_tokens", lambda *args: None)
+    assert timetracker_log.main(["end", "claude", "7"]) == 1
+    assert "already closed" in capsys.readouterr().err

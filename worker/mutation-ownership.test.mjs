@@ -422,7 +422,9 @@ test("an implicit end after a sweep preserves the estimate and attention status"
     const swept = db.sqlite.prepare("SELECT end FROM timesheets").get();
     assert.ok(swept.end);
     const identity = `2:42:${begin}`;
-    const ended = await mutation(db, "PATCH", { end_reason: "done", identity });
+    // Rewriting a cron-closed entry is refused rather than silently ignored; repeating "auto" stays idempotent.
+    assert.equal((await mutation(db, "PATCH", { end_reason: "done", identity })).status, 409);
+    const ended = await mutation(db, "PATCH", { end_reason: "auto", identity });
     assert.equal(ended.status, 200);
     const entry = await ended.json();
     assert.equal(entry.auto_closed, true);

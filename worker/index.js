@@ -654,9 +654,12 @@ async function patchTimesheet(request, db, env, user, entryId) {
     const end = new Date().toISOString();
     if (Date.parse(end) < Date.parse(entry.begin)) fail(400, "end must not precede begin");
     // A concurrent end may have committed since the read; keep the first end.
-    statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ? WHERE id = ? AND end IS NULL", end, payload.end_reason ?? "done", entryId));
+    statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ?, auto_closed = ? WHERE id = ? AND end IS NULL", end, payload.end_reason ?? "done", Number(payload.end_reason === "auto"), entryId));
   } else if ("end_reason" in payload) {
-    statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ? AND auto_closed = 0", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
+    // A cron-closed entry keeps its auto end; refuse a different reason instead of returning 200 without recording it.
+    if (entry.auto_closed && payload.end_reason !== "auto") fail(409, "Entry already closed; pass end to correct it");
+    // A done entry is never downgraded to paused (it could then be resumed); concurrent done/paused callers all succeed and done wins.
+    if (!(entry.end_reason === "done" && payload.end_reason === "paused")) statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ? AND auto_closed = 0", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
   }
   if ("tokens_by_agent" in payload) {
     // Raise SQLite's integer overflow error inside the batch so all edits roll back.
@@ -686,6 +689,8 @@ async function route(request, env) {
   }
   if (!pathname.startsWith("/api/")) return response({ detail: "Not found" }, 404);
   if (dashboardRequest(request, env) && !["GET", "HEAD", "OPTIONS"].includes(request.method) && request.headers.get("origin") && request.headers.get("origin") !== `https://${env.DASHBOARD_HOST}`) fail(403, "Cross-origin dashboard mutation denied");
+  // A non-JSON content type (text/plain form post) skips CORS preflight, so refuse it on dashboard writes that carry a body.
+  if (dashboardRequest(request, env) && ["POST", "PATCH", "PUT"].includes(request.method) && request.headers.get("content-length") !== "0" && !request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) fail(415, "Dashboard mutations require application/json");
   const user = await currentUser(request, db, env);
 
   if (pathname === "/api/capabilities" && request.method === "GET") {

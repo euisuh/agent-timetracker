@@ -98,3 +98,31 @@ test("API entries conform to docs/task-segment.schema.json", async () => {
   assert.deepEqual(rows.flatMap(row => violations(row, schema)), []);
   assert.deepEqual(violations({ ...rows[0], extra: 1 }, schema), ["$.extra: unexpected"]);
 });
+
+test("end_reason-only PATCH cannot rewrite an auto-closed or done entry", async () => {
+  const auto = await create();
+  await sql(`UPDATE timesheets SET end = '2026-01-01T02:00:00.000Z', end_reason = 'auto', auto_closed = 1 WHERE id = ${auto.id}`);
+  const denied = await patch(auto.id, { end_reason: "done" });
+  assert.equal(denied.status, 409);
+  assert.equal((await patch(auto.id, { end_reason: "auto" })).status, 200);
+  const stored = (await request("/api/timesheets", { headers: auth })).body.find(row => row.id === auto.id);
+  assert.deepEqual([stored.end_reason, stored.auto_closed], ["auto", true]);
+
+  const done = await create();
+  assert.equal((await patch(done.id, { end_reason: "done" })).status, 200);
+  assert.equal((await patch(done.id, { end_reason: "paused" })).body.end_reason, "done");
+  assert.equal((await patch(done.id, { end_reason: "done" })).status, 200);
+});
+
+test("implicit close with end_reason auto sets auto_closed", async () => {
+  const entry = await create();
+  const res = await patch(entry.id, { end_reason: "auto" });
+  assert.equal(res.body.end_reason, "auto");
+  assert.equal(res.body.auto_closed, true);
+});
+
+test("dashboard writes require a JSON content type", async () => {
+  const headers = { Host: "time.example.com", "Cf-Access-Jwt-Assertion": await accessJwt({ email: "owner@example.com" }), "content-type": "text/plain" };
+  const res = await worker.fetch(new Request("https://time.example.com/api/projects", { method: "POST", headers, body: JSON.stringify({ name: "csrf" }) }), { DASHBOARD_HOST: "time.example.com", OWNER_EMAIL: "owner@example.com", DB: {} });
+  assert.equal(res.status, 415);
+});
