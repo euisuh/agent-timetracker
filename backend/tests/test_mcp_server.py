@@ -11,10 +11,10 @@ def rpc(*messages):
     return [json.loads(line) for line in out.getvalue().splitlines()]
 
 
-def test_lists_five_tools_and_ignores_notifications():
+def test_lists_tools_and_ignores_notifications():
     replies = rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert len(replies) == 1
-    assert [t["name"] for t in replies[0]["result"]["tools"]] == ["start_task", "pause_task", "resume_task", "end_task", "status"]
+    assert [t["name"] for t in replies[0]["result"]["tools"]] == ["start_task", "pause_task", "resume_task", "end_task", "heartbeat", "status"]
 
 
 def test_tool_calls_run_the_cli(monkeypatch):
@@ -47,3 +47,36 @@ def test_cli_failure_and_bad_input_are_tool_errors(monkeypatch):
     assert failed["result"]["isError"] and "already closed" in failed["result"]["content"][0]["text"]
     assert missing["result"]["isError"]
     assert unknown["error"]["code"] == -32602
+
+
+def test_bad_arguments_never_kill_the_server():
+    def tool(ident, args, name="status"):
+        return {"jsonrpc": "2.0", "id": ident, "method": "tools/call", "params": {"name": name, "arguments": args}}
+
+    replies = rpc(tool(1, None), tool(2, {"profile": 5}), tool(3, {"profile": "claude", "bogus": 1}), tool(4, [], "end_task"),
+                  {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": None},
+                  {"jsonrpc": "2.0", "id": 6, "method": "tools/list"})
+    assert [r["id"] for r in replies] == [1, 2, 3, 4, 5, 6]
+    assert all(r["result"]["isError"] for r in replies[:4])
+    assert "tools" in replies[5]["result"]
+
+
+def test_internal_error_keeps_request_id(monkeypatch):
+    monkeypatch.setattr(mcp_server, "call", lambda *a: (_ for _ in ()).throw(AttributeError("x")))
+    (reply,) = rpc({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "status", "arguments": {"profile": "c"}}})
+    assert reply["id"] == 7 and reply["error"]["code"] == -32603
+
+
+def test_work_dir_is_forwarded_and_stderr_warning_is_kept(monkeypatch):
+    seen = []
+
+    def main(argv):
+        seen.append(argv)
+        print("warning: no --work-dir", file=__import__("sys").stderr)
+        print("ok")
+        return 0
+
+    monkeypatch.setattr(timetracker_log, "main", main)
+    text, error = mcp_server.call("end_task", {"profile": "c", "entry_id": 3, "work_dir": "/w", "tokens_json": "{}"})
+    assert seen == [["end", "c", "3", "--tokens-json", "{}", "--work-dir", "/w"]]
+    assert not error and text == "ok\nwarning: no --work-dir"

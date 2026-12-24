@@ -910,3 +910,10 @@ def test_end_exits_nonzero_when_server_rejects_closed_entry(monkeypatch, capsys)
     monkeypatch.setattr(timetracker_log, "_auto_detect_tokens", lambda *args: None)
     assert timetracker_log.main(["end", "claude", "7"]) == 1
     assert "already closed" in capsys.readouterr().err
+
+
+def test_heartbeat_posts_to_entry_lease(monkeypatch):
+    calls = []
+    monkeypatch.setattr(timetracker_log, "_request", lambda *a, **k: calls.append(a))
+    assert timetracker_log.main(["heartbeat", "claude", "7"]) == 0
+    assert calls == [("POST", "/api/timesheets/7/heartbeat", "claude")]

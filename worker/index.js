@@ -220,8 +220,8 @@ async function sweepStaleEntries(db, env, userId) {
   const hours = staleHours(env);
   const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
   const clause = userId == null ? "" : " AND user_id = ?";
-  const rows = await all(db, `SELECT id, user_id, begin FROM timesheets WHERE end IS NULL AND julianday(begin) < julianday(?)${clause}`, cutoff, ...(userId == null ? [] : [userId]));
-  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND julianday(begin) < julianday(?) AND end IS NULL", new Date(Date.parse(outputDate(row.begin)) + hours * 3_600_000).toISOString(), row.id, row.user_id, row.begin, cutoff));
+  const rows = await all(db, `SELECT id, user_id, begin, last_seen FROM timesheets WHERE end IS NULL AND julianday(COALESCE(last_seen, begin)) < julianday(?)${clause}`, cutoff, ...(userId == null ? [] : [userId]));
+  const updates = rows.map(row => query(db, "UPDATE timesheets SET end = ?, auto_closed = 1, end_reason = 'auto' WHERE id = ? AND user_id = ? AND begin = ? AND julianday(COALESCE(last_seen, begin)) < julianday(?) AND end IS NULL", new Date(Date.parse(outputDate(row.last_seen ?? row.begin)) + hours * 3_600_000).toISOString(), row.id, row.user_id, row.begin, cutoff));
   let closed = 0;
   for (let offset = 0; offset < updates.length; offset += 1000) {
     const results = await db.batch(updates.slice(offset, offset + 1000));
@@ -623,6 +623,7 @@ async function patchTimesheet(request, db, env, user, entryId) {
   if ("end" in payload || "end_reason" in payload || closesRunning) requireEntryIdentity(entry, payload.identity);
   if (payload.end === null && Date.parse(entry.begin) < Date.now() - staleHours(env) * 3_600_000) fail(409, "Cannot reopen a stale timesheet");
   const statements = [];
+  let warning;
   const { fields, values } = await timesheetMetadata(db, payload);
   if (fields.length) statements.push(query(db, `UPDATE timesheets SET ${fields.join(", ")} WHERE id = ?`, ...values, entryId));
   if ("purpose" in payload) statements.push(query(db, "UPDATE timesheets SET purpose = ? WHERE user_id = ? AND COALESCE(task_id, id) = ?", validPurpose(payload.purpose), entry.user_id, entry.task_id ?? entry.id));
@@ -657,9 +658,11 @@ async function patchTimesheet(request, db, env, user, entryId) {
     statements.push(query(db, "UPDATE timesheets SET end = ?, end_reason = ?, auto_closed = ? WHERE id = ? AND end IS NULL", end, payload.end_reason ?? "done", Number(payload.end_reason === "auto"), entryId));
   } else if ("end_reason" in payload) {
     // A cron-closed entry keeps its auto end; refuse a different reason instead of returning 200 without recording it.
-    if (entry.auto_closed && payload.end_reason !== "auto") fail(409, "Entry already closed; pass end to correct it");
-    // A done entry is never downgraded to paused (it could then be resumed); concurrent done/paused callers all succeed and done wins.
-    if (!(entry.end_reason === "done" && payload.end_reason === "paused")) statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ? AND auto_closed = 0", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
+    if (entry.auto_closed && payload.end_reason !== "auto") {
+      // With other fields (tokens, repo) keep them and only skip the reason, so a late `end` doesn't lose its data.
+      if (Object.keys(payload).every(key => key === "end_reason" || key === "identity")) fail(409, "Entry already closed; pass end to correct it");
+      warning = "Entry was auto-closed; end_reason unchanged. Pass end to correct it.";
+    } else if (!(entry.end_reason === "done" && payload.end_reason === "paused")) statements.push(query(db, "UPDATE timesheets SET end_reason = ?, auto_closed = ? WHERE id = ? AND auto_closed = 0", payload.end_reason, Number(payload.end_reason === "auto"), entryId));
   }
   if ("tokens_by_agent" in payload) {
     // Raise SQLite's integer overflow error inside the batch so all edits roll back.
@@ -677,7 +680,8 @@ async function patchTimesheet(request, db, env, user, entryId) {
     }
     throw error;
   }
-  return ownedEntry(db, entryId, user);
+  const updated = await ownedEntry(db, entryId, user);
+  return warning ? { ...updated, warning } : updated;
 }
 
 async function route(request, env) {
@@ -791,6 +795,15 @@ async function route(request, env) {
       return empty();
     }
     if (request.method === "PATCH") return response(await patchTimesheet(request, db, env, user, entryId));
+  }
+  const heartbeatPath = /^\/api\/timesheets\/(\d+)\/heartbeat$/.exec(pathname);
+  if (heartbeatPath && request.method === "POST") {
+    // Lease: the sweep closes an open entry at last_seen + stale hours, so live long tasks are not cut at begin + N.
+    const entryId = Number(heartbeatPath[1]);
+    const entry = await ownedEntry(db, entryId, user);
+    if (entry.end !== null) fail(409, "Entry already closed");
+    await query(db, "UPDATE timesheets SET last_seen = ? WHERE id = ? AND end IS NULL", new Date().toISOString(), entryId).run();
+    return empty();
   }
   return response({ detail: "Not found" }, 404);
 }

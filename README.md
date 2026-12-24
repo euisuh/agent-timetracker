@@ -90,7 +90,9 @@ paths, native IDs, and absolute timestamps.
 
 ## Use it from any agent harness (MCP)
 
-`backend/mcp_server.py` is a dependency-free stdio MCP server exposing `start_task`, `pause_task`, `resume_task`, `end_task` and `status`. Each tool runs the same code as `backend/timetracker_log.py`, so credentials, token auto-detection and identity checks are unchanged. A failed call (for example `409 Entry already closed`) comes back as a tool error.
+`backend/mcp_server.py` is a dependency-free stdio MCP server exposing `start_task`, `pause_task`, `resume_task`, `end_task`, `heartbeat` and `status`. Each tool runs the same code as `backend/timetracker_log.py`, so credentials, token auto-detection and identity checks are unchanged. Pass `work_dir` on start/pause/end: without it token detection guesses the server's cwd, and the resulting warning is returned in the tool text. Bad arguments come back as tool errors; the server stays up.
+
+**Heartbeat lease.** `python3 backend/timetracker_log.py heartbeat PROFILE ENTRY_ID` (`POST /api/timesheets/:id/heartbeat`, or the MCP `heartbeat` tool) renews a running entry. The stale sweep closes an open entry at `last_seen + TIMETRACKER_STALE_HOURS` (or `begin + …` if it never beat), so long tasks that heartbeat are not cut off. A late `end` on an auto-closed entry still stores its tokens and repo; the response carries a `warning` and the `auto` end is kept (send `end` to correct it). A failed call (for example `409 Entry already closed`) comes back as a tool error.
 
 ```bash
 claude mcp add timetracker -- python3 /abs/path/to/backend/mcp_server.py

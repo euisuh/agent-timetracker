@@ -294,3 +294,14 @@ test("review capabilities require authentication and advertise commit guards", a
   assert.deepEqual(result.body, { purpose_review: { version: 1, closed_only: true } });
   assert.equal((await request("/api/capabilities", { method: "POST", headers: headers("alice", "test-token"), body: {} })).status, 404);
 });
+
+test("heartbeat extends the stale sweep lease; closed entries are rejected", async () => {
+  const auth = headers("alice", "test-token");
+  const made = (await request("/api/timesheets", { method: "POST", headers: auth, body: { project: "etc", activity: 1, description: "lease" } })).body;
+  const beat = () => request(`/api/timesheets/${made.id}/heartbeat`, { method: "POST", headers: auth });
+  assert.equal((await beat()).status, 204);
+  const ended = await request(`/api/timesheets/${made.id}`, { method: "PATCH", headers: auth, body: { end_reason: "done" } });
+  assert.equal(ended.status, 200);
+  assert.equal((await beat()).status, 409);
+  assert.equal((await request("/api/timesheets/999999/heartbeat", { method: "POST", headers: auth })).status, 404);
+});

@@ -646,6 +646,11 @@ def pause_task(agent: str, entry_id: int, tokens_by_agent: dict | None = None, w
     _request("PATCH", path, agent, body)
 
 
+def heartbeat(agent: str, entry_id: int) -> None:
+    """Renew the lease on a running entry so the stale sweep does not close it at begin + N hours."""
+    _request("POST", f"/api/timesheets/{entry_id}/heartbeat", agent)
+
+
 def _segment_order(entry):
     begin = entry.get("begin")
     stamp = datetime.fromisoformat(begin.replace("Z", "+00:00")) if begin else datetime.min
@@ -750,6 +755,9 @@ def _build_parser() -> argparse.ArgumentParser:
     end.add_argument("entry_id", metavar="ENTRY_ID", type=int)
     end.add_argument("--tokens-json")
     end.add_argument("--work-dir", help="Directory the work actually happened in, if not the cwd this command is run from")
+    beat = commands.add_parser("heartbeat", help="Keep a running entry open past the stale-sweep window")
+    beat.add_argument("profile", metavar="PROFILE")
+    beat.add_argument("entry_id", metavar="ENTRY_ID", type=int)
     status = commands.add_parser("status", help="Read coverage for entries begun in the last N days")
     status.add_argument("profile", metavar="PROFILE")
     status.add_argument("--days", type=_status_days, default=7, help="Lookback days, 1–365 (default: 7)")
@@ -775,6 +783,9 @@ def main(argv=None) -> int:
             if not _close_native(args.profile, args.entry_id, "paused", args.work_dir):
                 tokens_by_agent = _auto_detect_tokens(args.profile, args.entry_id, args.work_dir)
                 pause_task(args.profile, args.entry_id, tokens_by_agent=tokens_by_agent, work_dir=args.work_dir)
+            print("ok")
+        elif args.command == "heartbeat":
+            heartbeat(args.profile, args.entry_id)
             print("ok")
         elif args.command == "status":
             print(json.dumps(status_report(args.profile, args.days, args.repo)))
